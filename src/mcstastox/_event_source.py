@@ -27,7 +27,12 @@ from numpy.typing import DTypeLike
 
 from .LoadFile import Data
 from .ReadNeXus import McStasNeXus, _validate_chunk_size
-from .Sampling import SamplingSettings
+from .Sampling import (
+    SAMPLING_MODELS,
+    PoissonSampling,
+    ReservoirSampling,
+    SamplingModel,
+)
 
 __all__ = [
     "ChunkOperation",
@@ -438,7 +443,7 @@ class EventSource:
     variables:
         McStas variables requested.
     sampling:
-        The :class:`SamplingSettings`, or ``None``.
+        The :class:`ReservoirSampling`, or ``None``.
     weight_key:
         The weight column, or ``None`` if not yet chosen.
     """
@@ -448,7 +453,7 @@ class EventSource:
     read_chunk_size: int = 100_000
     filter_zeros: bool = False
     weight_key: str | None = None
-    sampling: SamplingSettings | None = None
+    sampling: SamplingModel | None = None
     preprocessors: tuple[ChunkOperation, ...] = ()
 
     def __post_init__(self) -> None:
@@ -464,19 +469,17 @@ class EventSource:
             _names(self.weight_key, "weight_key")
             if not isinstance(self.weight_key, str):
                 raise TypeError("weight_key must be a string or None")
-        if self.sampling is not None and not isinstance(
-            self.sampling, SamplingSettings
-        ):
-            raise TypeError("sampling must be a SamplingSettings instance")
+        if self.sampling is not None and not isinstance(self.sampling, SAMPLING_MODELS):
+            raise TypeError("sampling must be a ReservoirSampling or PoissonSampling")
         if self.sampling is not None:
             if self.weight_key is None:
                 object.__setattr__(self, "weight_key", self.sampling.weight_key)
             elif self.sampling.weight_key != self.weight_key:
                 raise ValueError(
-                    f"SamplingSettings.weight_key={self.sampling.weight_key!r} "
+                    f"ReservoirSampling.weight_key={self.sampling.weight_key!r} "
                     f"differs from the source weight_key={self.weight_key!r}; "
                     "an event source has one weight column, so pass the same "
-                    "weight_key to event_source() and SamplingSettings()"
+                    "weight_key to event_source() and ReservoirSampling()"
                 )
         object.__setattr__(self, "preprocessors", tuple(self.preprocessors))
         for stage in self.preprocessors:
@@ -504,20 +507,26 @@ class EventSource:
             variables.append(self._weight)
         return tuple(variables)
 
-    def sample(self, settings: SamplingSettings) -> EventSource:
-        """Turn weighted McStas events into a fixed number of unit-weight events.
+    def sample(self, settings: SamplingModel) -> EventSource:
+        """Turn weighted McStas events into unit-weight events.
 
-        Events are drawn with probability proportional to their weight,
-        with replacement, so an input event can appear more than once. All
-        columns of the sampled source stay aligned, and every destination
-        bound to the sampled source receives the same events.
+        Two sampling models are available:
+
+        - :class:`ReservoirSampling` draws a fixed number of events, with
+          probability proportional to their weight and with replacement. The
+          whole sample is kept in memory and written after all input is read.
+        - :class:`PoissonSampling` simulates a measurement of a given duration:
+          each event appears a Poisson-distributed number of times with mean
+          ``weight * measurement_time``. Events are written chunk by chunk.
+
+        With either model, all columns of the sampled source stay aligned, and
+        every destination bound to the sampled source receives the same events.
 
         Parameters
         ----------
         settings:
-            Number of events, seed, ordering and weight column. Its
-            ``weight_key`` must match the source's ``weight_key`` if that
-            was set in :func:`event_source`.
+            The sampling model and its options. Its ``weight_key`` must match
+            the source's ``weight_key`` if that was set in :func:`event_source`.
 
         Returns
         -------
@@ -533,10 +542,11 @@ class EventSource:
         Examples
         --------
         >>> events = event_source(component_name="detector", variables=("id", "t"))
-        >>> sampled = events.sample(SamplingSettings(n_samples=100_000, seed=1))
+        >>> fixed = events.sample(ReservoirSampling(n_samples=100_000, seed=1))
+        >>> one_minute = events.sample(PoissonSampling(measurement_time=60, seed=1))
         """
-        if not isinstance(settings, SamplingSettings):
-            raise TypeError("settings must be a SamplingSettings instance")
+        if not isinstance(settings, SAMPLING_MODELS):
+            raise TypeError("settings must be a ReservoirSampling or PoissonSampling")
         if self.sampling is not None:
             raise ValueError(
                 "This source is already sampled; call sample() on the unsampled "
@@ -798,12 +808,17 @@ class EventSource:
             result += f"; preprocessing {index}: {stage.description}"
         if len(self.preprocessors) > 3:
             result += f"; ... ({len(self.preprocessors) - 3} more preprocessing stages)"
-        if self.sampling is not None:
-            settings = self.sampling
+        settings = self.sampling
+        if isinstance(settings, ReservoirSampling):
             result = (
                 f"weighted sample requested={settings.n_samples}, "
                 f"seed={settings.seed}, ordered={settings.ordered}, "
                 f"weight_key={settings.weight_key!r}; {result}"
+            )
+        elif isinstance(settings, PoissonSampling):
+            result = (
+                f"Poisson sample for {settings.measurement_time:g} s, "
+                f"seed={settings.seed}, weight_key={settings.weight_key!r}; {result}"
             )
         return result
 
@@ -842,7 +857,7 @@ def event_source(
     weight_key:
         Name of the weight variable, used by ``filter_zeros`` and sampling.
         Defaults to ``"p"``, or to the ``weight_key`` of the
-        :class:`SamplingSettings` passed to :meth:`EventSource.sample`.
+        :class:`ReservoirSampling` passed to :meth:`EventSource.sample`.
 
     Returns
     -------
@@ -852,7 +867,7 @@ def event_source(
     Examples
     --------
     >>> events = event_source(component_name="detector", variables=("id", "t"))
-    >>> sampled = events.sample(SamplingSettings(n_samples=10_000, seed=42))
+    >>> sampled = events.sample(ReservoirSampling(n_samples=10_000, seed=42))
     """
     return EventSource(
         component_name=tuple(component_name)
@@ -1055,7 +1070,7 @@ class EventTransform:
         return self.source.execution_source
 
     @property
-    def sampling(self) -> SamplingSettings | None:
+    def sampling(self) -> SamplingModel | None:
         return self.execution_source.sampling
 
     @property

@@ -83,7 +83,7 @@ only the requested number of events is kept in memory:
 ```
 import mcstastox
 
-settings = mcstastox.SamplingSettings(n_samples=100_000, seed=42)
+settings = mcstastox.ReservoirSampling(n_samples=100_000, seed=42)
 with mcstastox.Read(data_folder) as loaded_data:
     sampled = loaded_data.export_scipp(
         source_name="source",
@@ -100,6 +100,12 @@ count rates, this is `n_samples / sum(weight)` in seconds. The input weight
 column defaults to `p` and can be changed with `weight_key`. Its Scipp
 variance is propagated from the McStas weight variance `sum(weight**2)`.
 
+To simulate a measurement of a given duration instead of a fixed number of
+events, use `mcstastox.PoissonSampling(measurement_time=60, seed=42)`. Each
+event then appears a Poisson-distributed number of times with mean
+`weight * measurement_time`, and `effective_duration` is exactly the
+measurement time.
+
 ## Custom NeXus Output
 
 Instrument software usually cannot read McStas NeXus files, because McStas and
@@ -114,7 +120,7 @@ recipe = mx.create_recipe("instrument-template.nxs")
 recipe["/entry/title"].set_value("Simulated run")
 
 events = mx.event_source(component_name="detector", variables=("id", "t")).sample(
-    mx.SamplingSettings(n_samples=100_000, seed=42)
+    mx.ReservoirSampling(n_samples=100_000, seed=42)
 )
 recipe["/entry/detector_1/events/event_id"].copy_from(events["id"])
 recipe["/entry/detector_1/events/event_time_offset"].copy_from(

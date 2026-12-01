@@ -218,7 +218,7 @@ def test_independent_samples_release_all_arrays_before_the_next_sampler_call(
     original_source = mcstastox.event_source(
         component_name="Detector", variables=("p", "t", "id"), read_chunk_size=2
     )
-    settings = mcstastox.SamplingSettings(11, seed=17)
+    settings = mcstastox.ReservoirSampling(11, seed=17)
     providers = (original_source.sample(settings), original_source.sample(settings))
     template = mcstastox.create_empty_recipe()
     for index, provider in enumerate(providers):

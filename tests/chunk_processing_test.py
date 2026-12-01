@@ -6,7 +6,7 @@ import h5py
 import numpy as np
 import pytest
 
-from mcstastox import SamplingSettings
+from mcstastox import ReservoirSampling
 from mcstastox.LoadFile import Data, Transfer
 
 
@@ -207,7 +207,7 @@ def test_simple_export_sampling_reads_in_chunks(nexus_fixture):
             "sample_position",
             component_name="Square_1",
             chunk_size=7,
-            sampling=SamplingSettings(n_samples=25, seed=42),
+            sampling=ReservoirSampling(n_samples=25, seed=42),
         )
 
     assert events.sizes["events"] == 25
@@ -221,7 +221,7 @@ def test_grouped_export_sampling_returns_unit_weight_events(nexus_fixture):
             "sample_position",
             component_name="Square_1",
             chunk_size=7,
-            sampling=SamplingSettings(n_samples=25, seed=42),
+            sampling=ReservoirSampling(n_samples=25, seed=42),
         )
 
     np.testing.assert_array_equal(_flatten_binned(output["events"].data), np.ones(25))

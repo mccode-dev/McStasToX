@@ -17,7 +17,7 @@ from mcstastox._event_source import (
     event_source,
 )
 from mcstastox.LoadFile import Data
-from mcstastox.Sampling import SamplingSettings, sample_event_chunks
+from mcstastox.Sampling import ReservoirSampling, sample_event_chunks
 
 _EVENTS = np.array(
     [
@@ -245,7 +245,7 @@ def test_schema_and_counts_are_metadata_only_even_for_empty_tables(
         monkeypatch.setattr(h5py.Dataset, "__getitem__", _no_payload)
         monkeypatch.setattr(context.mcstas, "iter_event_data", _no_payload)
         events = event_source(variables=("id", "t")).sample(
-            SamplingSettings(7, weight_key="w")
+            ReservoirSampling(7, weight_key="w")
         )
         assert events.schema(context) == dict.fromkeys(
             ("id", "t", "w"), np.dtype("float64")
@@ -277,7 +277,7 @@ def test_monitor_nd_trailing_spaces_preserve_schema_and_event_columns(
     )
     events = event_source(
         variables=("id", "t", "L", "x", "y", "n"), read_chunk_size=2
-    ).sample(SamplingSettings(7))
+    ).sample(ReservoirSampling(7))
     assert "p" not in events.variables
     assert events.required_variables == ("id", "t", "L", "x", "y", "n", "p")
     with SourceContext(path) as context:
@@ -347,7 +347,7 @@ def test_source_specs_are_normalized_immutable_and_identity_based():
     variables.append("p")
     assert original.component_name == ("Second", "First")
     assert original.variables == ("id", "t")
-    settings = SamplingSettings(9, seed=42, ordered=True, weight_key="w")
+    settings = ReservoirSampling(9, seed=42, ordered=True, weight_key="w")
     sampled, independent = original.sample(settings), original.sample(settings)
     assert len({original, sampled, independent}) == 3
     assert sampled != independent
@@ -361,7 +361,7 @@ def test_source_specs_are_normalized_immutable_and_identity_based():
     assert "ordered=True" in sampled.description
     with pytest.raises(FrozenInstanceError):
         original.filter_zeros = True
-    with pytest.raises(TypeError, match="SamplingSettings"):
+    with pytest.raises(TypeError, match="ReservoirSampling"):
         original.sample(9)
     with pytest.raises(KeyError, match="not declared"):
         sampled["w"]
@@ -380,7 +380,7 @@ def test_preprocessing_contract_separates_raw_and_processed_schemas(
         _no_payload, schema=schema, description="Voxel acceptance"
     )
     schema["id"] = "float32"
-    sampled = prepared.sample(SamplingSettings(7, seed=42))
+    sampled = prepared.sample(ReservoirSampling(7, seed=42))
     assert raw.output_variables == ("x", "t")
     assert prepared.variables == raw.variables
     assert sampled.output_variables == ("p", "id", "t")
@@ -411,7 +411,7 @@ def test_preprocessing_chain_checks_custom_hidden_weight_when_sampling():
     raw = event_source(variables=("id", "t"), filter_zeros=True, weight_key="w")
     first = raw.preprocess(_no_payload, schema={"id": "int64", "w": "float64"})
     second = first.preprocess(_no_payload, schema={"pixel": "int64", "w": "float64"})
-    sampled = second.sample(SamplingSettings(3, weight_key="w"))
+    sampled = second.sample(ReservoirSampling(3, weight_key="w"))
     assert sampled.required_variables == ("id", "t", "w")
     assert sampled.output_variables == ("pixel", "w")
     assert len(sampled.preprocessors) == 2
@@ -419,29 +419,29 @@ def test_preprocessing_chain_checks_custom_hidden_weight_when_sampling():
     with pytest.raises(ValueError, match="retain sampling weight 'p'"):
         unweighted.preprocess(
             _no_payload, schema={"id": "int64", "w": "float64"}
-        ).sample(SamplingSettings(3))
+        ).sample(ReservoirSampling(3))
     with pytest.raises(ValueError, match="retain sampling weight 'w'"):
         raw.preprocess(_no_payload, schema={"id": "int64"}).preprocess(
             _no_payload, schema={"id": "int64", "w": "float64"}
-        ).sample(SamplingSettings(3, weight_key="w"))
+        ).sample(ReservoirSampling(3, weight_key="w"))
     with pytest.raises(TypeError, match="weights must be real"):
         unweighted.preprocess(_no_payload, schema={"p": "complex128"}).sample(
-            SamplingSettings(3)
+            ReservoirSampling(3)
         )
 
 
 def test_one_weight_key_per_source_and_sampling_happens_once():
     implicit = event_source(variables=("id",)).sample(
-        SamplingSettings(3, weight_key="w")
+        ReservoirSampling(3, weight_key="w")
     )
     assert implicit.weight_key == "w"
     assert implicit.required_variables == ("id", "w")
     explicit = event_source(variables=("id",), weight_key="w")
-    assert explicit.sample(SamplingSettings(3, weight_key="w")).weight_key == "w"
+    assert explicit.sample(ReservoirSampling(3, weight_key="w")).weight_key == "w"
     with pytest.raises(ValueError, match="one weight column"):
-        explicit.sample(SamplingSettings(3))
+        explicit.sample(ReservoirSampling(3))
     with pytest.raises(ValueError, match="already sampled"):
-        implicit.sample(SamplingSettings(3, weight_key="w"))
+        implicit.sample(ReservoirSampling(3, weight_key="w"))
 
 
 @pytest.mark.parametrize(
@@ -547,7 +547,7 @@ def test_schema_checks_later_components_before_any_payload(tmp_path, monkeypatch
 def test_missing_hidden_weights_and_no_default_components(tmp_path, source_path):
     with SourceContext(source_path) as context:
         events = event_source(variables="id").sample(
-            SamplingSettings(2, weight_key="absent")
+            ReservoirSampling(2, weight_key="absent")
         )
         with pytest.raises(ValueError, match="absent"):
             events.schema(context)
@@ -566,7 +566,7 @@ def test_missing_hidden_weights_and_no_default_components(tmp_path, source_path)
 def test_hidden_custom_weights_reuse_existing_sampler_exactly(
     source_path, ordered, filter_zeros
 ):
-    settings = SamplingSettings(19, seed=42, ordered=ordered, weight_key="w")
+    settings = ReservoirSampling(19, seed=42, ordered=ordered, weight_key="w")
     events = event_source(
         component_name=("Second", "First"),
         variables=("id", "t"),
@@ -894,7 +894,7 @@ def test_complex_schema_is_numeric_but_sampling_and_lossy_real_casts_are_rejecte
     with SourceContext(path) as context:
         assert events.schema(context) == {"id": np.dtype("complex128")}
         with pytest.raises(TypeError, match="weights must be real"):
-            events.sample(SamplingSettings(2)).schema(context)
+            events.sample(ReservoirSampling(2)).schema(context)
     column = events["id"].map(lambda values: values, dtype="float64")
     with pytest.raises(TypeError, match="complex"):
         column.apply({"id": np.array([1 + 2j])})
@@ -912,7 +912,7 @@ def test_complex_schema_is_numeric_but_sampling_and_lossy_real_casts_are_rejecte
 )
 def test_sampled_weight_operations_cannot_change_unit_weights(make_operation):
     events = event_source(variables=("p", "w", "id")).sample(
-        SamplingSettings(7, weight_key="w")
+        ReservoirSampling(7, weight_key="w")
     )
     with pytest.raises(ValueError, match="unit weights"):
         make_operation(events["w"])
@@ -920,7 +920,7 @@ def test_sampled_weight_operations_cannot_change_unit_weights(make_operation):
 
 
 def test_identity_operations_on_sampled_weights_are_safe():
-    events = event_source(variables="p").sample(SamplingSettings(2))
+    events = event_source(variables="p").sample(ReservoirSampling(2))
     column = events["p"].scale(1).offset(0, dtype="int64")
     np.testing.assert_array_equal(column.apply({"p": np.ones(2)}), [1, 1])
 
@@ -982,7 +982,7 @@ def test_empty_and_zero_weight_streams_keep_schema_without_sampling(
     path = _write_source(
         tmp_path / "zero.nxs", components=[("First", rows, "p t id w L", True)]
     )
-    settings = SamplingSettings(4, seed=42, weight_key="w")
+    settings = ReservoirSampling(4, seed=42, weight_key="w")
     events = event_source(
         variables="id", filter_zeros=filter_zeros, weight_key="w", read_chunk_size=2
     ).sample(settings)

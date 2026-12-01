@@ -50,7 +50,8 @@ Describe which McStas events to read and how to process them.
    EventSource
    EventColumn
    EventTransform
-   SamplingSettings
+   ReservoirSampling
+   PoissonSampling
 ```
 
 ## Reading the McStas file

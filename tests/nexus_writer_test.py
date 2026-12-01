@@ -434,7 +434,7 @@ def test_source_template_replaces_only_shared_detector_events_and_preserves_meta
         file.create_dataset("/entry1/duration", data=12.5).attrs["units"] = "s"
     before = source_file.read_bytes()
     calls = _spy_sampler(monkeypatch)
-    settings = mcstastox.SamplingSettings(31, seed=42)
+    settings = mcstastox.ReservoirSampling(31, seed=42)
     events = mcstastox.event_source(
         component_name="Detector", variables=("id", "t"), read_chunk_size=2
     ).sample(settings)
@@ -582,7 +582,7 @@ def test_one_shared_sample_fans_out_mapped_ids_converted_time_and_duration(
 ):
     before = source_file.read_bytes()
     calls = _spy_sampler(monkeypatch)
-    settings = mcstastox.SamplingSettings(31, seed=seed)
+    settings = mcstastox.ReservoirSampling(31, seed=seed)
     events = mcstastox.event_source(
         component_name="Detector", variables=("id", "t", "L"), read_chunk_size=2
     ).sample(settings)
@@ -657,7 +657,7 @@ def test_one_shared_sample_fans_out_mapped_ids_converted_time_and_duration(
 def test_sampled_columns_and_table_match_direct_sampler_for_identical_read_partitions(
     source_file, output_path, ordered, filter_zeros
 ):
-    settings = mcstastox.SamplingSettings(29, seed=17, ordered=ordered, weight_key="w")
+    settings = mcstastox.ReservoirSampling(29, seed=17, ordered=ordered, weight_key="w")
     components = ["Second", "Empty", "Detector"]
     variables = ["id", "t", "w"]
     with mcstastox.Read(
@@ -721,7 +721,7 @@ def test_empty_and_zero_weight_samples_keep_declared_schema_and_unavailable_stat
 ):
     events = mcstastox.event_source(
         component_name=component, variables=("id", "t", "w"), read_chunk_size=2
-    ).sample(mcstastox.SamplingSettings(7, seed=42, weight_key="w"))
+    ).sample(mcstastox.ReservoirSampling(7, seed=42, weight_key="w"))
     template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids", shape=(0,), dtype="int64").copy_from(events["id"])
     template.add_dataset("/table", shape=(0, 3), dtype="float64").copy_from(
@@ -754,7 +754,7 @@ def test_unavailable_direct_duration_binding_fails_before_publication(
     source_file, output_path
 ):
     events = mcstastox.event_source(component_name="Empty", variables="id").sample(
-        mcstastox.SamplingSettings(7, seed=42)
+        mcstastox.ReservoirSampling(7, seed=42)
     )
     template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids", shape=(0,), dtype="int64").copy_from(events["id"])
@@ -1097,7 +1097,7 @@ def test_validators_see_open_completed_output_before_publication_and_receive_pro
     source_file, output_path
 ):
     events = mcstastox.event_source(component_name="Detector", variables="id").sample(
-        mcstastox.SamplingSettings(11, seed=42)
+        mcstastox.ReservoirSampling(11, seed=42)
     )
     template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids", shape=(0,), dtype="int64").copy_from(events["id"])
@@ -1153,7 +1153,7 @@ def test_source_and_result_callbacks_bind_values_and_attributes_before_owned_clo
 ):
     events = mcstastox.event_source(
         component_name="Detector", variables="id", read_chunk_size=2
-    ).sample(mcstastox.SamplingSettings(13, seed=42, weight_key="w"))
+    ).sample(mcstastox.ReservoirSampling(13, seed=42, weight_key="w"))
     template = mcstastox.create_empty_recipe()
     handles = []
     result_calls = []
@@ -1204,7 +1204,7 @@ def test_separately_constructed_samples_are_not_deduplicated_by_equal_settings(
     source_file, output_path, monkeypatch
 ):
     calls = _spy_sampler(monkeypatch)
-    settings = mcstastox.SamplingSettings(19, seed=42)
+    settings = mcstastox.ReservoirSampling(19, seed=42)
     original = mcstastox.event_source(component_name="Detector", variables="id")
     first, second = original.sample(settings), original.sample(settings)
     template = mcstastox.create_empty_recipe()
@@ -1230,7 +1230,7 @@ def test_template_reuse_with_fixed_seed_is_independent_of_output_batch_size(
     calls = _spy_sampler(monkeypatch)
     events = mcstastox.event_source(
         component_name="Detector", variables=("id", "t"), read_chunk_size=2
-    ).sample(mcstastox.SamplingSettings(37, seed=7))
+    ).sample(mcstastox.ReservoirSampling(37, seed=7))
     template = mcstastox.create_empty_recipe()
     batch_limit = 0
     observed_batches = []
@@ -1274,7 +1274,7 @@ def test_reusing_an_unseeded_template_starts_a_fresh_sampling_execution(
 ):
     calls = _spy_sampler(monkeypatch)
     events = mcstastox.event_source(component_name="Detector", variables="id").sample(
-        mcstastox.SamplingSettings(41, seed=None)
+        mcstastox.ReservoirSampling(41, seed=None)
     )
     template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids", shape=(0,), dtype="int64").copy_from(events["id"])
@@ -1372,7 +1372,7 @@ def test_any_provider_finds_results_and_declared_event_dtype_is_kept(
         component_name=["Second", "Empty", "Detector"],
         variables=("id", "t", "w"),
         weight_key="w",
-    ).sample(mcstastox.SamplingSettings(7, seed=3, weight_key="w"))
+    ).sample(mcstastox.ReservoirSampling(7, seed=3, weight_key="w"))
     column = events["id"]
     transform = events.transform(
         lambda chunk: {"time": chunk["t"]}, inputs=("t",), schema={"time": "float64"}
@@ -1409,7 +1409,7 @@ def test_validate_with_source_checks_mcstas_bindings_without_sampling(
         writer, "sample_event_chunks", lambda *a, **k: pytest.fail("sampled")
     )
     good = mcstastox.event_source(component_name="Detector", variables=("id", "t"))
-    good = good.sample(mcstastox.SamplingSettings(5, seed=1))
+    good = good.sample(mcstastox.ReservoirSampling(5, seed=1))
     recipe = mcstastox.create_empty_recipe()
     recipe.add_dataset("/ids", dtype="int32").copy_from(good["id"])
     recipe.add_dataset("/raw").copy_from("/entry1/raw")
@@ -1434,7 +1434,7 @@ def test_validate_with_source_checks_mcstas_bindings_without_sampling(
 
 def test_validate_warns_when_one_group_mixes_sampled_sources():
     events = mcstastox.event_source(component_name="Detector", variables=("id", "t"))
-    shared = events.sample(mcstastox.SamplingSettings(5, seed=1))
+    shared = events.sample(mcstastox.ReservoirSampling(5, seed=1))
     recipe = mcstastox.create_empty_recipe()
     group = recipe.add_group("/entry", nx_class="NXentry")
     group.add_dataset("id").copy_from(shared["id"])
@@ -1442,12 +1442,62 @@ def test_validate_warns_when_one_group_mixes_sampled_sources():
     group.add_dataset("raw_id").copy_from(events["id"])
     other = recipe.add_group("/other", nx_class="NXcollection")
     other.add_dataset("t").copy_from(
-        events.sample(mcstastox.SamplingSettings(5, seed=1))["t"]
+        events.sample(mcstastox.ReservoirSampling(5, seed=1))["t"]
     )
     assert not [d for d in recipe.validate().warnings if "separately" in d.message]
 
     group.add_dataset("t_again").copy_from(
-        events.sample(mcstastox.SamplingSettings(5, seed=1))["t"]
+        events.sample(mcstastox.ReservoirSampling(5, seed=1))["t"]
     )
     warnings = [d for d in recipe.validate().warnings if "separately" in d.message]
     assert [d.path for d in warnings] == ["/entry"]
+
+
+def test_poisson_sampling_streams_aligned_events_without_collecting(
+    source_file, output_path, monkeypatch
+):
+    writer = importlib.import_module("mcstastox._writer")
+    monkeypatch.setattr(
+        writer, "sample_event_chunks", lambda *a, **k: pytest.fail("collected")
+    )
+    settings = mcstastox.PoissonSampling(measurement_time=4.0, seed=3, weight_key="w")
+    events = mcstastox.event_source(
+        component_name=["Detector", "Second"],
+        variables=("id", "t", "w"),
+        read_chunk_size=2,
+    ).sample(settings)
+    recipe = mcstastox.create_empty_recipe()
+    recipe.add_dataset("/ids", dtype="int64").copy_from(events["id"])
+    recipe.add_dataset("/times").copy_from(events["t"])
+    recipe.add_dataset("/duration").set_from_result(events, "effective_duration")
+    updates = []
+    report = mcstastox.write_nexus(
+        recipe,
+        output_path,
+        source=str(source_file),
+        progress=updates.append,
+        write_chunk_size=3,
+    )
+
+    with mcstastox.SourceContext(str(source_file)) as context:
+        expected = sample_events_directly(events, settings, context)
+    result = report.sources[events]
+    with h5py.File(output_path, "r") as file:
+        ids, times = file["ids"][()], file["times"][()]
+        assert file["duration"][()] == 4.0
+    np.testing.assert_array_equal(ids, expected["id"])
+    np.testing.assert_allclose(times, ids * 0.001)  # rows stay matched
+    assert result.n_written == result.n_selected == len(ids) > 0
+    assert result.effective_duration == 4.0
+    assert result.effective_duration_variance == 0.0
+    assert result.total_weight == expected.total_weight
+    assert sum(u.phase == "write" for u in updates) > 1
+
+
+def sample_events_directly(events, settings, context):
+    unsampled = mcstastox.event_source(
+        component_name=events.component_name,
+        variables=events.variables,
+        read_chunk_size=events.read_chunk_size,
+    )
+    return mcstastox.sample_event_chunks(unsampled.iter_chunks(context), settings)

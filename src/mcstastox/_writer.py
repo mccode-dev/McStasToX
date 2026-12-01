@@ -43,7 +43,7 @@ from ._recipe import (
     _selection,
 )
 from .ReadNeXus import _validate_chunk_size
-from .Sampling import sample_event_chunks
+from .Sampling import PoissonSampling, PoissonThinner, sample_event_chunks
 
 
 @dataclass(frozen=True)
@@ -65,12 +65,15 @@ class SourceResult:
     total_weight_variance:
         Sum of the squared accepted weights; ``None`` without sampling.
     effective_duration:
-        ``n_selected / total_weight``. When the weights are count rates in
-        1/s this is the measuring time, in seconds, that the sample
-        represents. ``None`` without sampling or when no weight is positive.
+        The measuring time, in seconds, that the sample represents when the
+        weights are count rates in 1/s. For :class:`PoissonSampling` this is
+        its ``measurement_time``. For :class:`ReservoirSampling` it is
+        ``n_selected / total_weight``, and ``None`` when no weight is
+        positive. ``None`` without sampling.
     effective_duration_variance:
-        Variance of ``effective_duration`` propagated from
-        ``total_weight_variance``; ``None`` when the duration is ``None``.
+        Variance of ``effective_duration``: ``0`` for
+        :class:`PoissonSampling`, propagated from ``total_weight_variance``
+        for :class:`ReservoirSampling`, ``None`` when the duration is ``None``.
     """
 
     n_written: int
@@ -834,7 +837,18 @@ def write_nexus(
                     # next independent collecting sampler is called.
                     schema = dict(schemas[provider])
                     sampled = None
-                    if provider.sampling is not None:
+                    thinner = None
+                    if isinstance(provider.sampling, PoissonSampling):
+                        # Poisson thinning decides each event on its own, so the
+                        # thinned chunks stream like unsampled input.
+                        thinner = PoissonThinner(provider.sampling)
+                        schema[provider.sampling.weight_key] = np.dtype("float64")
+                        count = None
+                        batches = (
+                            thinner.thin(chunk)
+                            for chunk in provider.iter_chunks(context)
+                        )
+                    elif provider.sampling is not None:
                         notify("sample", rows=0)
                         sampled = sample_event_chunks(
                             provider.iter_chunks(context), provider.sampling
@@ -944,7 +958,17 @@ def write_nexus(
                         raise ValueError(
                             "Event source row count changed during writing"
                         )
-                    if provider.sampling is None:
+                    if thinner is not None:
+                        settings = provider.sampling
+                        sources[provider] = SourceResult(
+                            offset,
+                            offset,
+                            thinner.total_weight,
+                            thinner.total_weight_variance,
+                            float(settings.measurement_time),
+                            0.0,
+                        )
+                    elif provider.sampling is None:
                         sources[provider] = SourceResult(offset)
                     for plan in plans:
                         record(plan, full_binding(plan).value)

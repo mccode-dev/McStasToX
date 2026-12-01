@@ -123,7 +123,7 @@ def test_descriptors_and_raw_processed_schemas_are_immutable_and_metadata_only(
         component_name="Absorption", variables=("x", "y", "z", "t"), read_chunk_size=2
     )
     prepared = raw.preprocess(_forbidden, schema=declared, description="voxelize")
-    sampled = prepared.sample(mcstastox.SamplingSettings(7, seed=42))
+    sampled = prepared.sample(mcstastox.ReservoirSampling(7, seed=42))
     declared["id"] = "float32"
     declared["extra"] = "int64"
 
@@ -246,7 +246,7 @@ def test_callbacks_receive_complete_private_read_only_chunks(logger_path, monkey
 def test_preprocessing_precedes_one_shared_sample_columns_table_and_results(
     tmp_path, logger_path, monkeypatch, ordered
 ):
-    settings = mcstastox.SamplingSettings(23, seed=17, ordered=ordered)
+    settings = mcstastox.ReservoirSampling(23, seed=17, ordered=ordered)
     expected = mcstastox.sample_event_chunks(_oracle_chunks(), settings)
     calls = _spy_sampler(monkeypatch)
     preprocessing_calls = []
@@ -353,7 +353,7 @@ def test_reused_template_executes_fresh_and_is_output_batch_invariant(
         preprocessing_calls.append(len(chunk["t"]))
         return _voxelize(chunk)
 
-    events = _prepared(prepare).sample(mcstastox.SamplingSettings(19, seed=seed))
+    events = _prepared(prepare).sample(mcstastox.ReservoirSampling(19, seed=seed))
     template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids").copy_from(events["id"])
     template.add_dataset("/times").copy_from(events["t"].convert_units("s", "us"))
@@ -406,7 +406,7 @@ def test_independent_samples_of_same_preprocessed_source_are_not_coalesced(
         return _voxelize(chunk)
 
     prepared = _prepared(prepare)
-    settings = mcstastox.SamplingSettings(13, seed=42)
+    settings = mcstastox.ReservoirSampling(13, seed=42)
     first, second = prepared.sample(settings), prepared.sample(settings)
     assert len({prepared, first, second}) == 3
     template = mcstastox.create_empty_recipe()
@@ -537,7 +537,7 @@ def test_zero_filter_precedes_callbacks_and_hidden_custom_weight_survives_each_s
         .preprocess(
             second, schema={"pixel": "int32", "time": "float64", "w": "float64"}
         )
-        .sample(mcstastox.SamplingSettings(17, seed=9, weight_key="w"))
+        .sample(mcstastox.ReservoirSampling(17, seed=9, weight_key="w"))
     )
     assert events.required_variables == ("x", "y", "z", "t", "p", "w")
     expected_chunks = []
@@ -602,7 +602,7 @@ def test_empty_rejected_and_zero_streams_have_declared_typed_outputs(
 
     events = _prepared(prepare, filter_zeros=kind == "zero-filtered")
     if sampled:
-        events = events.sample(mcstastox.SamplingSettings(11, seed=42))
+        events = events.sample(mcstastox.ReservoirSampling(11, seed=42))
     else:
         writer = importlib.import_module("mcstastox._writer")
         monkeypatch.setattr(writer, "sample_event_chunks", _forbidden)
@@ -657,7 +657,7 @@ def test_sampling_requires_real_custom_weight_in_every_declared_stage(
     for schema in schemas:
         events = events.preprocess(_forbidden, schema=schema)
     with pytest.raises((ValueError, TypeError), match=r"(?i)(weight|retain|real)"):
-        events.sample(mcstastox.SamplingSettings(3, weight_key="w"))
+        events.sample(mcstastox.ReservoirSampling(3, weight_key="w"))
     assert events.sampling is None
 
 
@@ -772,7 +772,7 @@ def test_sampler_rejects_invalid_retained_custom_weights_atomically(tmp_path, in
             component_name="Absorption", variables=_VARIABLES, read_chunk_size=2
         )
         .preprocess(prepare, schema={"id": "int32", "w": "float64"})
-        .sample(mcstastox.SamplingSettings(7, seed=42, weight_key="w"))
+        .sample(mcstastox.ReservoirSampling(7, seed=42, weight_key="w"))
     )
     template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids").copy_from(events["id"])
@@ -794,7 +794,7 @@ def test_sampled_weight_output_dtype_is_float64_not_preprocessing_dtype(
             component_name="Absorption", variables=_VARIABLES, read_chunk_size=2
         )
         .preprocess(_voxelize, schema=schema)
-        .sample(mcstastox.SamplingSettings(7, seed=42))
+        .sample(mcstastox.ReservoirSampling(7, seed=42))
     )
     template = mcstastox.create_empty_recipe()
     template.add_dataset("/weights").copy_from(events["p"])
@@ -875,7 +875,7 @@ def test_writer_preflight_uses_processed_schema_without_payload_or_callbacks(
     events = (
         mcstastox.event_source(component_name="Absorption", variables=variables)
         .preprocess(_forbidden, schema=_SCHEMA)
-        .sample(mcstastox.SamplingSettings(7))
+        .sample(mcstastox.ReservoirSampling(7))
     )
     template = mcstastox.create_empty_recipe()
     columns = ("id", "x") if failure == "undeclared-table-column" else ("id", "t")

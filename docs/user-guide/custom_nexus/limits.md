@@ -57,22 +57,30 @@ target software expects, so these are your responsibility:
 
 ## Sampling and its statistics
 
-- Sampling is weighted reservoir sampling **with replacement**: each sampled
-  event has weight one, and an input event can be drawn more than once.
+- `ReservoirSampling` is weighted reservoir sampling **with replacement**:
+  exactly `n_samples` events, each of weight one, and an input event can be
+  drawn more than once.
+- `PoissonSampling` is Poisson thinning: each input event appears a
+  Poisson-distributed number of times with mean `weight × measurement_time`.
+  The number of output events is random. It assumes the weights are count
+  rates in neutrons per second.
 - `total_weight` and `total_weight_variance` are the sum of the weights and of
   the squared weights of all events offered to the sampler, after filtering
   and preprocessing.
-- `effective_duration = n_samples / total_weight`. It is a measuring time in
-  seconds only when the weights are count rates in neutrons per second.
+- The effective duration is `measurement_time` for `PoissonSampling`, with
+  variance zero, and `n_samples / total_weight` for `ReservoirSampling`. It is
+  a measuring time in seconds only when the weights are count rates in
+  neutrons per second.
 - If preprocessing drops events, the statistics describe the accepted events.
   Do not rescale the kept weights to the original total.
-- With no positive weight there is no duration. `set_from_result` then fails
-  unless you supply a fallback function.
+- With `ReservoirSampling` and no positive weight there is no duration.
+  `set_from_result` then fails unless you supply a fallback function.
 - The simulated duration stored by McStas, the effective duration of a sample,
   and the time span of a pulse structure are different quantities.
 - A fixed `seed` reproduces the sample for the same input file, components,
-  settings, filtering, preprocessing and `read_chunk_size`. Changing
-  `write_chunk_size` does not change the sample.
+  settings, filtering and preprocessing. With `ReservoirSampling` it also
+  needs the same `read_chunk_size`; `PoissonSampling` gives the same events for
+  any chunk size. Changing `write_chunk_size` never changes the sample.
 - Each event source has one weight column. `filter_zeros` and sampling both use
   it.
 
@@ -80,9 +88,11 @@ target software expects, so these are your responsibility:
 
 - Copies of ordinary datasets, and unsampled events, are streamed in batches,
   so input and output files can be larger than memory.
-- **Sampling keeps the whole sample in memory**: about
+- **`ReservoirSampling` keeps the whole sample in memory**: about
   `n_samples × number of columns × 8 bytes`, plus temporary copies. Smaller
   write batches do not reduce this.
+- `PoissonSampling` is streamed like unsampled events: memory depends on the
+  batch sizes, not on the number of output events.
 - The McStas reader loads all variables of each read batch, even those you
   didn't request. A smaller `read_chunk_size` reduces this.
 - Batch sizes count rows for events and elements for other copies; they are

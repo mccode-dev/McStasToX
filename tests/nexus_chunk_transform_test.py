@@ -15,7 +15,7 @@ from mcstastox import (
     EventColumn,
     EventSource,
     EventTransform,
-    SamplingSettings,
+    ReservoirSampling,
     SourceContext,
     create_empty_recipe,
     event_source,
@@ -91,7 +91,7 @@ def _forbidden(*args, **kwargs):
 
 
 def test_transform_specification_is_immutable_complete_and_identity_based():
-    root = event_source(variables=("x", "y", "id")).sample(SamplingSettings(7))
+    root = event_source(variables=("x", "y", "id")).sample(ReservoirSampling(7))
     inputs = ["x", "y"]
     schema = {"sum": "float32", "difference": "int64"}
     projected = root.transform(
@@ -197,7 +197,7 @@ def test_branch_and_chain_share_one_execution_per_output_batch(
     )
     if mode != "unsampled":
         root = root.sample(
-            SamplingSettings(23, seed=7, ordered=mode == "ordered", weight_key="w")
+            ReservoirSampling(23, seed=7, ordered=mode == "ordered", weight_key="w")
         )
     calls = {name: [] for name in ("common", "left", "right", "chain")}
 
@@ -425,7 +425,7 @@ def test_preprocessing_composes_with_post_sampling_multivariable_transforms(
         description="Even voxel acceptance",
     )
     if sampled:
-        root = root.sample(SamplingSettings(17, seed=42, weight_key="w"))
+        root = root.sample(ReservoirSampling(17, seed=42, weight_key="w"))
     projected = root.transform(
         correct,
         inputs=("voxel", "t", "u", "w"),
@@ -493,7 +493,7 @@ def test_empty_outputs_use_declared_schemas_without_callback_probes(
         component_name=component, variables=("id", "t"), read_chunk_size=2
     )
     if sampled:
-        root = root.sample(SamplingSettings(11, seed=7, weight_key="w"))
+        root = root.sample(ReservoirSampling(11, seed=7, weight_key="w"))
     projected = root.transform(
         _forbidden, inputs=("id", "t"), schema={"pixel": "int32", "tof": "float32"}
     )
@@ -538,7 +538,7 @@ def test_fresh_writes_are_bounded_and_independent_of_write_batch_size(
         component_name="First", variables=("id", "t", "x", "y"), read_chunk_size=5
     )
     if mode != "unsampled":
-        root = root.sample(SamplingSettings(19, seed=7 if mode == "seeded" else None))
+        root = root.sample(ReservoirSampling(19, seed=7 if mode == "seeded" else None))
     callback_batches, writes = [], []
     limit = 0
 
@@ -662,7 +662,7 @@ def test_summary_and_validation_are_metadata_only_and_share_root_sample_labels(
             schema={"x": "float64", "y": "float64", "t": "float64", "w": "float64"},
             description="Input preparation",
         )
-        .sample(SamplingSettings(13, seed=42, weight_key="w"))
+        .sample(ReservoirSampling(13, seed=42, weight_key="w"))
     )
     projected = root.transform(
         _forbidden,
@@ -738,7 +738,7 @@ def test_result_only_transform_alias_uses_root_statistics_without_projection(
 ):
     root = event_source(component_name="First", variables=("id",))
     if sampled:
-        root = root.sample(SamplingSettings(7, seed=42))
+        root = root.sample(ReservoirSampling(7, seed=42))
     alias = root.transform(_forbidden, inputs=("id",), schema={"pixel": "int64"})
     selected = []
 
@@ -804,7 +804,7 @@ def test_invalid_transform_declarations_fail_without_executing_callbacks(invalid
 
 def test_transform_inputs_are_exact_declared_names_with_no_implicit_passthrough():
     root = event_source(variables=("id", "t")).sample(
-        SamplingSettings(7, weight_key="w")
+        ReservoirSampling(7, weight_key="w")
     )
     for name in ("missing", "identity", "w"):
         with pytest.raises(KeyError, match="not declared"):
@@ -1031,7 +1031,7 @@ def test_sampled_weight_outputs_cannot_be_reintroduced_with_nonunit_values(
     source_file, tmp_path, sampler_calls, weight_key, bad_weight
 ):
     root = event_source(component_name="First", variables=("id",)).sample(
-        SamplingSettings(7, seed=42, weight_key=weight_key)
+        ReservoirSampling(7, seed=42, weight_key=weight_key)
     )
 
     def change_weight(chunk):
@@ -1070,7 +1070,7 @@ def test_sampled_weight_outputs_cannot_be_reintroduced_with_nonunit_values(
     ],
 )
 def test_subsequent_column_operations_cannot_change_transformed_sampled_weights(modify):
-    root = event_source(variables=("id",)).sample(SamplingSettings(7, weight_key="w"))
+    root = event_source(variables=("id",)).sample(ReservoirSampling(7, weight_key="w"))
     projected = root.transform(
         _forbidden, inputs=("id",), schema={"w": "float64", "other": "float64"}
     )
@@ -1087,7 +1087,7 @@ def test_sampled_unit_weight_outputs_and_identity_column_operations_are_allowed(
     source_file, tmp_path
 ):
     root = event_source(component_name="First", variables=("id",)).sample(
-        SamplingSettings(7, seed=42, weight_key="w")
+        ReservoirSampling(7, seed=42, weight_key="w")
     )
     projected = root.transform(
         lambda chunk: {"id": chunk["id"], "w": np.ones(len(chunk["id"]))},

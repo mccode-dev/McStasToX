@@ -215,8 +215,9 @@ The stages run in this order, one batch of events at a time:
 - **Preprocess**: {meth}`events.preprocess(callback, schema=...) <mcstastox.EventSource.preprocess>` runs your function
   on each batch. It can drop events or compute new columns, such as pixel IDs
   from positions. See [Preprocess events before sampling](#preprocess-events-before-sampling).
-- **Sample**: {meth}`events.sample(mx.SamplingSettings(...)) <mcstastox.EventSource.sample>` draws unit-weight events
-  in proportion to their weights. See [Sample events](#sample-events).
+- **Sample**: {meth}`events.sample(...) <mcstastox.EventSource.sample>` turns weighted events
+  into unit-weight events, either a fixed number or those of a given measuring
+  time. See [Sample events](#sample-events).
 - **Split into outputs**: every {meth}`copy_from(events[name]) <mcstastox.NodeProxy.copy_from>` takes one column of
   the same stream. All outputs of one source receive the same events in the same
   order, so row *i* describes the same neutron in every dataset.
@@ -259,7 +260,7 @@ entry.add_dataset("start_time", start_time)
 duration = entry.add_dataset("duration", dtype="float64", units="s")
 
 events = mx.event_source(component_name="detector", variables=("id", "t")).sample(
-    mx.SamplingSettings(n_samples=100_000, seed=42)
+    mx.ReservoirSampling(n_samples=100_000, seed=42)
 )
 
 detector = entry.add_group("events", nx_class="NXevent_data")
@@ -298,23 +299,46 @@ and bind them the same way.
 ## Sample events
 
 A McStas event is a weighted ray, while a measured event is one neutron.
-Sampling converts the first into the second: it draws `n_samples` events, each
-with probability proportional to its weight, and gives every drawn event weight
-one. An event can be drawn more than once.
+Sampling converts the first into the second: it produces unit-weight events,
+choosing each McStas event in proportion to its weight. An event can be chosen
+more than once.
 
-Sample an event source by calling its {meth}`.sample() <mcstastox.EventSource.sample>` method with
-{class}`SamplingSettings <mcstastox.SamplingSettings>`. This returns a new, sampled source:
+Sample an event source by calling its {meth}`.sample() <mcstastox.EventSource.sample>`
+method with one of two sampling models. Either returns a new, sampled source:
 
 ```python
 events = mx.event_source(component_name="detector", variables=("id", "t"))
-sampled = events.sample(mx.SamplingSettings(n_samples=100_000, seed=42))
+
+# A fixed number of events:
+fixed = events.sample(mx.ReservoirSampling(n_samples=100_000, seed=42))
+
+# The events of a 60 second measurement:
+one_minute = events.sample(mx.PoissonSampling(measurement_time=60, seed=42))
 ```
 
+{class}`ReservoirSampling <mcstastox.ReservoirSampling>`
+: Draws exactly `n_samples` events, with replacement. The whole sample is kept
+  in memory and written once all McStas events have been read. Use it when you
+  need a given number of events.
+
+{class}`PoissonSampling <mcstastox.PoissonSampling>`
+: Simulates a measurement of `measurement_time` seconds. Each McStas event
+  with weight `w` appears a random number of times, drawn from a Poisson
+  distribution with mean `w × measurement_time`; most appear zero times or
+  once. The number of events is random, about `sum(weights) ×
+  measurement_time`. Events are written chunk by chunk as they are read, so
+  memory does not grow with the number of events. Use it to simulate a given
+  measuring time, or for samples too large for memory. The weights must be
+  count rates in neutrons per second.
+
+Options of both models:
+
 - `seed` makes the sample reproducible for the same input file and settings.
-- `ordered=True` keeps the sampled events in the order they were read. This is
-  not time order.
 - The weights are read from `p`. For another column, pass the same
-  `weight_key` to `event_source` and `SamplingSettings`.
+  `weight_key` to `event_source` and the sampling model.
+- `ordered=True` (`ReservoirSampling` only) keeps the sampled events in the
+  order they were read. `PoissonSampling` always keeps that order. Neither is
+  time order.
 
 ### Reuse one sampled object for matching columns
 
@@ -323,7 +347,7 @@ sampled on its own when the file is written. To keep columns matched row by
 row, call `.sample(...)` once and take every column from that object:
 
 ```python
-sampled = events.sample(mx.SamplingSettings(n_samples=100_000, seed=42))
+sampled = events.sample(mx.ReservoirSampling(n_samples=100_000, seed=42))
 recipe["/entry/events/event_id"].copy_from(sampled["id"])
 recipe["/entry/events/event_time_offset"].copy_from(sampled["t"])
 ```
@@ -334,8 +358,8 @@ several times. Avoid this pattern unless you want independent samples:
 
 ```python
 # Usually a mistake: two independent samples, so rows no longer match.
-sampled_ids = events.sample(mx.SamplingSettings(n_samples=100_000))
-sampled_times = events.sample(mx.SamplingSettings(n_samples=100_000))
+sampled_ids = events.sample(mx.ReservoirSampling(n_samples=100_000))
+sampled_times = events.sample(mx.ReservoirSampling(n_samples=100_000))
 recipe["/entry/events/event_id"].copy_from(sampled_ids["id"])
 recipe["/entry/events/event_time_offset"].copy_from(sampled_times["t"])
 ```
@@ -356,13 +380,18 @@ datasets in the same group come from different sampled objects.
 
 ### Effective duration
 
-If the McStas weights are count rates (neutrons per second), the sample
-corresponds to a measurement of
-`effective_duration = n_samples / sum(weights)` seconds. Write it with
-{meth}`set_from_result(events, "effective_duration") <mcstastox.NodeProxy.set_from_result>`. Other statistics are listed in
-{class}`mcstastox.SourceResult`. When no event has a positive weight there is no
-duration, and writing fails unless you pass a function that supplies a
-fallback:
+If the McStas weights are count rates (neutrons per second), the sampled events
+correspond to a measurement of a certain duration, the effective duration:
+
+- with `PoissonSampling` it is exactly `measurement_time`;
+- with `ReservoirSampling` it is `n_samples / sum(weights)` seconds, with an
+  uncertainty that comes from the McStas weights.
+
+Write it with
+{meth}`set_from_result(events, "effective_duration") <mcstastox.NodeProxy.set_from_result>`.
+Other statistics are listed in {class}`mcstastox.SourceResult`. With
+`ReservoirSampling`, when no event has a positive weight there is no duration,
+and writing fails unless you pass a function that supplies a fallback:
 
 ```python
 duration.set_from_result(
@@ -398,7 +427,7 @@ events = (
         schema={"p": "float64", "id": "int64", "t": "float64"},
         description="Assign pixels from absorption positions",
     )
-    .sample(mx.SamplingSettings(n_samples=100_000, seed=42))
+    .sample(mx.ReservoirSampling(n_samples=100_000, seed=42))
 )
 recipe["/entry/events/event_id"].copy_from(events["id"])
 ```

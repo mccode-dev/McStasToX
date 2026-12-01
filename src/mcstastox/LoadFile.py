@@ -7,7 +7,7 @@ import h5py
 import numpy as np
 
 from .ReadNeXus import McStasNeXus, _validate_chunk_size
-from .Sampling import SamplingSettings, sample_event_chunks
+from .Sampling import SAMPLING_MODELS, sample_event_chunks
 
 _DEFAULT_SAMPLING_CHUNK_SIZE = 100_000
 
@@ -15,8 +15,8 @@ _DEFAULT_SAMPLING_CHUNK_SIZE = 100_000
 def _get_sampling_weight_key(sampling) -> str:
     if sampling is None:
         return "p"
-    if not isinstance(sampling, SamplingSettings):
-        raise TypeError("sampling must be a SamplingSettings instance")
+    if not isinstance(sampling, SAMPLING_MODELS):
+        raise TypeError("sampling must be a ReservoirSampling or PoissonSampling")
     return sampling.weight_key
 
 
@@ -687,8 +687,8 @@ class Data:
                                 additional event data to include as
                                 scipp coordinates
         :param chunk_size: optional positive number of events to read at a time
-        :param sampling: optional SamplingSettings for converting weighted
-                         events to sampled unit-weight events. Set its
+        :param sampling: optional ReservoirSampling or PoissonSampling for
+                         converting weighted events to unit-weight events. Set its
                          ``weight_key`` when weights are not stored as ``p``.
         :return: scipp object
         """
@@ -741,8 +741,8 @@ class Data:
                                 additional event data to include as
                                 scipp coordinates
         :param chunk_size: optional positive number of events to read at a time
-        :param sampling: optional SamplingSettings for converting weighted
-                         events to sampled unit-weight events. Set its
+        :param sampling: optional ReservoirSampling or PoissonSampling for
+                         converting weighted events to unit-weight events. Set its
                          ``weight_key`` when weights are not stored as ``p``.
         :return: scipp DataGroup with events, positions, bank_ids and bank_names
         """

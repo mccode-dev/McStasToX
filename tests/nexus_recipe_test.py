@@ -635,7 +635,7 @@ def test_real_provider_descriptions_show_transforms_and_sampling_without_executi
     no_payload_reads, monkeypatch
 ):
     from mcstastox._event_source import EventColumn, EventSource, event_source
-    from mcstastox.Sampling import SamplingSettings
+    from mcstastox.Sampling import ReservoirSampling
 
     def forbidden(*args, **kwargs):
         pytest.fail("provider execution is not part of template inspection")
@@ -644,7 +644,7 @@ def test_real_provider_descriptions_show_transforms_and_sampling_without_executi
     monkeypatch.setattr(EventSource, "schema", forbidden)
     monkeypatch.setattr(EventColumn, "apply", forbidden)
     events = event_source(component_name="Detector", variables=("id", "t")).sample(
-        SamplingSettings(n_samples=100, seed=42)
+        ReservoirSampling(n_samples=100, seed=42)
     )
     template = create_empty_recipe()
     template.add_dataset("/ids", shape=(0,), dtype="int64").copy_from(
@@ -695,7 +695,7 @@ def test_result_fields_are_names_not_expressions(no_payload_reads):
 def test_preprocessing_summary_is_shared_bounded_and_metadata_only(
     no_payload_reads, monkeypatch
 ):
-    from mcstastox import EventSource, SamplingSettings, event_source
+    from mcstastox import EventSource, ReservoirSampling, event_source
 
     def assign_voxels(chunk):
         pytest.fail("preprocessing must not execute during inspection")
@@ -709,7 +709,7 @@ def test_preprocessing_summary_is_shared_bounded_and_metadata_only(
             schema={"p": "float64", "id": "int64", "t": "float64"},
             description="Detector acceptance",
         )
-        .sample(SamplingSettings(7, seed=1))
+        .sample(ReservoirSampling(7, seed=1))
     )
     template = create_empty_recipe()
     template.add_dataset("/ids", shape=(0,), dtype="int64").copy_from(events["id"])
