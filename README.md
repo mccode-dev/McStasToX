@@ -124,6 +124,6 @@ recipe["/entry/detector_1/events/event_time_offset"].copy_from(
 mx.write_nexus(recipe, "simulated.nxs", source="simulation/mccode.h5")
 ```
 
-Start with [Quick Start: Write a NeXus Event File](docs/user-guide/custom_nexus_quickstart.md),
-then see [Concepts](docs/user-guide/custom_nexus_concepts.md) and the
-[Guide](docs/user-guide/custom_nexus.md). Only NumPy and h5py are required.
+Start with [Quick Start: Write a NeXus Event File](docs/user-guide/custom_nexus/quickstart.md),
+then see [Concepts](docs/user-guide/custom_nexus/concepts.md) and the
+[Guide](docs/user-guide/custom_nexus/guide.md). Only NumPy and h5py are required.

@@ -164,7 +164,8 @@ def test_add_group_nx_class_contract_and_attribute_edits(base_file):
     inherited = entry.attrs["NX_class"].binding.value
     plain = template.add_group("/plain", nx_class=None)
     assert "NX_class" not in plain.attrs
-    child = entry.add_group("custom", nx_class="not-a-schema-class")
+    with pytest.warns(UserWarning, match="not a NeXus base class"):
+        child = entry.add_group("custom", nx_class="not-a-schema-class")
     assert child.attrs["NX_class"].binding.value == "not-a-schema-class"
     child.attrs["NX_class"] = "NXcollection"
     assert child.attrs["NX_class"].binding.value == "NXcollection"
@@ -1462,12 +1463,14 @@ def test_invalid_thresholds_and_limits_are_rejected(value):
         template.summary(limit=value)
 
 
-def test_validate_rejects_source_and_positional_threshold():
+def test_validate_reports_unusable_source_and_needs_source_for_entry():
     template = create_empty_recipe()
+    report = template.validate(source=object())
+    assert any("Cannot check the McStas file" in d.message for d in report.errors)
+    with pytest.raises(ValueError, match="entry_number requires a source"):
+        template.validate(entry_number=2)
     with pytest.raises(TypeError):
-        template.validate(source=object())
-    with pytest.raises(TypeError):
-        template.validate(100)
+        template.validate(None, 100)
 
 
 def test_creation_and_binding_input_errors():
@@ -1562,3 +1565,21 @@ def test_declared_dtype_is_kept_for_literal_values(tmp_path):
     with h5py.File(tmp_path / "out.nxs", "r") as file:
         assert file["widened"].dtype == np.dtype("int64")
         assert file["overridden"].dtype == np.dtype("float64")
+
+
+def test_unknown_nx_class_warns_immediately_and_in_validation():
+    recipe = create_empty_recipe()
+    with pytest.warns(UserWarning, match="did you mean 'NXentry'") as caught:
+        recipe.add_group("/entry", nx_class="NXentyr")
+    assert caught[0].filename == __file__
+    entry = recipe["/entry"]
+    with pytest.warns(UserWarning, match="did you mean 'NXdetector'"):
+        entry.attrs["NX_class"] = "NXdetektor"
+    report = recipe.validate()
+    assert [(d.severity, d.path) for d in report.warnings] == [
+        ("warning", "/entry@NX_class")
+    ]
+    recipe["/entry"].attrs["NX_class"] = "NXentry"
+    events = recipe["/entry"].add_group("events", nx_class="NXevent_data")
+    assert events.attrs["NX_class"].binding.value == "NXevent_data"
+    assert recipe.validate().warnings == ()

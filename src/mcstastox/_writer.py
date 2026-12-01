@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -405,6 +405,127 @@ def _same_file(left: Path, right: Path) -> bool:
     return left.exists() and right.exists() and os.path.samefile(left, right)
 
 
+@dataclass
+class _SourceChecks:
+    schemas: dict[EventSource, dict[str, np.dtype]] = field(default_factory=dict)
+    consumers: dict[EventSource, list[NodePlan]] = field(default_factory=dict)
+    event_keys: set[Any] = field(default_factory=set)
+    preprocessing: dict[EventSource, tuple[ChunkOperation, ...]] = field(
+        default_factory=dict
+    )
+
+
+def _check_sources(
+    plans: Iterable[NodePlan],
+    context: SourceContext,
+    output: Path | None,
+    on_error: Callable[[str, Exception], None] | None = None,
+) -> _SourceChecks:
+    """Check every source binding against the McStas file, reading metadata only.
+
+    Without ``on_error`` the first problem is raised. With it, each problem is
+    reported as ``on_error(path, error)`` and checking continues.
+    """
+    checks = _SourceChecks()
+    schemas, consumers = checks.schemas, checks.consumers
+
+    def inspect_dataset(dataset: h5py.Dataset) -> None:
+        if output is not None and _same_file(output, Path(dataset.file.filename)):
+            raise ValueError("Output path aliases a resolved source input file")
+        if dataset.shape is None:
+            raise TypeError("Null source datasets are unsupported")
+        if dataset.is_virtual or dataset.external:
+            raise TypeError(
+                "Source virtual datasets and external raw storage are unsupported"
+            )
+        _supported_dtype(dataset.dtype)
+
+    def register(provider: Any) -> EventSource:
+        provider = _root_source(provider)
+        if not isinstance(provider, EventSource):
+            raise TypeError(
+                "Result bindings require an EventSource, EventTransform or EventColumn"
+            )
+        if provider not in schemas:
+            reader, components, schema, _ = provider._inspect(context)
+            for component in components:
+                inspect_dataset(reader.get_info_entry(component)["events"])
+            schemas[provider] = provider._processed_schema(schema)
+            consumers[provider] = []
+            checks.preprocessing[provider] = provider.preprocessors
+        return provider
+
+    def check(plan: NodePlan, binding: Binding) -> None:
+        if binding.kind == "result":
+            register(binding.value[0])
+        elif binding.kind == "copy":
+            value = binding.value
+            if isinstance(value, (EventSource, EventTransform, EventColumn)):
+                if binding.selection is not None:
+                    raise ValueError("Event projections require whole-dataset bindings")
+                provider = register(value.execution_source)
+                projection = value.source if isinstance(value, EventColumn) else value
+                projected_schema = projection._processed_schema(schemas[provider])
+                if isinstance(value, EventColumn):
+                    value.output_dtype(projected_schema[value.variable])
+                else:
+                    columns = binding.options.get("columns")
+                    if not columns or len(set(columns)) != len(columns):
+                        raise ValueError("Event tables need unique columns")
+                    for column in columns:
+                        if column not in projection.output_variables:
+                            raise ValueError(f"Undeclared table column {column}")
+                consumers[provider].append(plan)
+                checks.event_keys.add(plan.object_key)
+            elif isinstance(value, str):
+                inspect_dataset(context._dataset(value))
+            else:
+                raise TypeError("Unsupported copy provider")
+
+    def guarded(plan: NodePlan, binding: Binding) -> None:
+        try:
+            with _destination_error(plan.path, binding.value):
+                check(plan, binding)
+        except (ValueError, TypeError, OverflowError, KeyError, OSError) as error:
+            if on_error is None:
+                raise
+            on_error(plan.path, error)
+
+    for plan in plans:
+        if (
+            output is not None
+            and plan.kind == "external"
+            and _same_file(output, Path(plan.link.filename))
+        ):
+            raise ValueError("Output path aliases a retained external input file")
+        for binding in (*plan.bindings, *plan.attributes.values()):
+            guarded(plan, binding)
+    return checks
+
+
+def _source_diagnostics(
+    recipe: NexusRecipe, source: Any, entry_number: int | None
+) -> list[Diagnostic]:
+    """Report problems with the recipe's McStas bindings as error diagnostics."""
+    diagnostics: list[Diagnostic] = []
+    try:
+        with SourceContext(source, entry_number=entry_number) as context:
+            unique: dict[Any, NodePlan] = {}
+            for plan in recipe._snapshot().values():
+                unique.setdefault(plan.object_key, plan)
+
+            def collect(path: str, error: Exception) -> None:
+                message = str(error).removeprefix(f"Destination {path}").lstrip(": ")
+                diagnostics.append(Diagnostic("error", path, message))
+
+            _check_sources(unique.values(), context, None, collect)
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        diagnostics.append(
+            Diagnostic("error", "/", f"Cannot check the McStas file: {error}")
+        )
+    return diagnostics
+
+
 def write_nexus(
     recipe: NexusRecipe,
     output: str | os.PathLike[str],
@@ -515,83 +636,16 @@ def write_nexus(
         for path, plan in snapshot.items():
             unique.setdefault(plan.object_key, plan)
             aliases.setdefault(plan.object_key, []).append(path)
-        schemas: dict[EventSource, dict[str, np.dtype]] = {}
-        consumers: dict[EventSource, list[NodePlan]] = {}
-        event_keys = set()
-
-        def inspect_dataset(dataset: h5py.Dataset) -> None:
-            if _same_file(output, Path(dataset.file.filename)):
-                raise ValueError("Output path aliases a resolved source input file")
-            if dataset.shape is None:
-                raise TypeError("Null source datasets are unsupported")
-            if dataset.is_virtual or dataset.external:
-                raise TypeError(
-                    "Source virtual datasets and external raw storage are unsupported"
-                )
-            _supported_dtype(dataset.dtype)
-
-        def register(provider: Any) -> EventSource:
-            provider = _root_source(provider)
-            if not isinstance(provider, EventSource):
-                raise TypeError(
-                    "Result bindings require an EventSource, EventTransform "
-                    "or EventColumn"
-                )
-            if provider not in schemas:
-                reader, components, schema, _ = provider._inspect(context)
-                for component in components:
-                    inspect_dataset(reader.get_info_entry(component)["events"])
-                schemas[provider] = provider._processed_schema(schema)
-                consumers[provider] = []
-                preprocessing[provider] = provider.preprocessors
-            return provider
+        checks = _check_sources(unique.values(), context, output)
+        schemas, consumers, event_keys = (
+            checks.schemas,
+            checks.consumers,
+            checks.event_keys,
+        )
+        preprocessing.update(checks.preprocessing)
 
         def full_binding(plan: NodePlan) -> Binding | None:
             return next((b for b in plan.bindings if b.selection is None), None)
-
-        for plan in unique.values():
-            if plan.kind == "external" and _same_file(output, Path(plan.link.filename)):
-                raise ValueError("Output path aliases a retained external input file")
-            for binding in (*plan.bindings, *plan.attributes.values()):
-                with _destination_error(plan.path, binding.value):
-                    if binding.kind == "result":
-                        register(binding.value[0])
-                    elif binding.kind == "copy":
-                        value = binding.value
-                        if isinstance(
-                            value, (EventSource, EventTransform, EventColumn)
-                        ):
-                            if binding.selection is not None:
-                                raise ValueError(
-                                    "Event projections require whole-dataset bindings"
-                                )
-                            provider = register(value.execution_source)
-                            projection = (
-                                value.source
-                                if isinstance(value, EventColumn)
-                                else value
-                            )
-                            projected_schema = projection._processed_schema(
-                                schemas[provider]
-                            )
-                            if isinstance(value, EventColumn):
-                                value.output_dtype(projected_schema[value.variable])
-                            else:
-                                columns = binding.options.get("columns")
-                                if not columns or len(set(columns)) != len(columns):
-                                    raise ValueError("Event tables need unique columns")
-                                for column in columns:
-                                    if column not in projection.output_variables:
-                                        raise ValueError(
-                                            f"Undeclared table column {column}"
-                                        )
-                            consumers[provider].append(plan)
-                            event_keys.add(plan.object_key)
-                        elif isinstance(value, str):
-                            dataset = context._dataset(value)
-                            inspect_dataset(dataset)
-                        else:
-                            raise TypeError("Unsupported copy provider")
 
         fd, name = tempfile.mkstemp(
             prefix=f".{output.name}.", suffix=".tmp", dir=output.parent

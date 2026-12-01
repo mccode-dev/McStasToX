@@ -2,7 +2,7 @@
 
 Functions and classes for writing custom NeXus files. Import them from
 `mcstastox`. For explanations and examples see the
-[guide](../user-guide/custom_nexus.md).
+[guide](../user-guide/custom_nexus/guide.md).
 
 ```{eval-rst}
 .. currentmodule:: mcstastox

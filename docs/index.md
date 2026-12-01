@@ -47,7 +47,7 @@ Load McStas NeXus output into Python and export it to Scipp.
 :::
 
 :::{grid-item-card} {octicon}``file;1em`` Write custom NeXus files
-:link: user-guide/custom_nexus_quickstart
+:link: user-guide/custom_nexus/quickstart
 :link-type: doc
 
 Write McStas events in the layout that an instrument's software reads,

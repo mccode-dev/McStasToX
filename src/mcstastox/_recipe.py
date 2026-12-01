@@ -4,14 +4,19 @@
 
 Construction and ``repr`` do not open the base file. Inspection uses short-lived,
 read-only handles and never reads dataset payloads or follows external links.
-Warnings are returned as diagnostics, not emitted through Python's warning
-machinery. This module records instructions; it does not write HDF5 files.
+Warnings are returned as diagnostics. The one exception is an unknown NeXus
+class name, which also raises a Python warning as soon as it is set. This
+module records instructions; it does not write HDF5 files.
 """
 
 from __future__ import annotations
 
+import difflib
 import math
+import os
 import posixpath
+import sys
+import warnings
 from collections.abc import Iterator, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from itertools import islice
@@ -20,6 +25,8 @@ from typing import Any, Literal
 
 import h5py
 import numpy as np
+
+from ._nexus_classes import NEXUS_BASE_CLASSES
 
 
 @dataclass
@@ -51,6 +58,32 @@ class NodePlan:
 
 
 Severity = Literal["error", "warning", "info"]
+
+
+def _unknown_nx_class(value: Any) -> str | None:
+    """Explain why ``value`` is not a NeXus base class name, or return None."""
+    if isinstance(value, (bytes, np.bytes_)):
+        value = value.decode("utf-8", "replace")
+    elif isinstance(value, np.ndarray) and value.ndim == 0:
+        return _unknown_nx_class(value.item())
+    if not isinstance(value, str) or value in NEXUS_BASE_CLASSES:
+        return None
+    message = f"{value!r} is not a NeXus base class"
+    close = difflib.get_close_matches(value, NEXUS_BASE_CLASSES, n=1, cutoff=0.6)
+    if close:
+        message += f"; did you mean {close[0]!r}?"
+    else:
+        message += "; check the spelling, or ignore this for a custom class"
+    return message
+
+
+def _warn_from_user_code(message: str) -> None:
+    """Emit a UserWarning that points at the first caller outside McStasToX."""
+    package = os.path.dirname(__file__)
+    frame, level = sys._getframe(1), 2
+    while frame is not None and frame.f_code.co_filename.startswith(package):
+        frame, level = frame.f_back, level + 1
+    warnings.warn(message, UserWarning, stacklevel=level)
 
 
 @dataclass(frozen=True)
@@ -445,6 +478,8 @@ class AttributeProxy:
             raise TypeError(
                 "live HDF5 objects are not literals; use copy_from with a path"
             )
+        if self.name == "NX_class" and (problem := _unknown_nx_class(value)):
+            _warn_from_user_code(f"{self.node.path}: {problem}")
         return self._set(Binding("literal", value, options=_options(description)))
 
     def set_from(
@@ -1650,17 +1685,28 @@ class NexusRecipe:
 
     def validate(
         self,
+        source: Any = None,
         *,
+        entry_number: int | None = None,
         retained_warning_bytes: int | None = 100 * 1024**2,
     ) -> ValidationReport:
         """Check the recipe for problems before writing.
 
-        Only metadata is checked: callbacks are not run, no events are read
-        and the McStas file is not opened. :func:`write_nexus` repeats these
-        checks and also checks the McStas file.
+        Only metadata is read: callbacks are not run and no events are read
+        or sampled. :func:`write_nexus` repeats all of these checks.
 
         Parameters
         ----------
+        source:
+            Optional McStas file to check the recipe against: a path, an open
+            ``mcstastox.Read`` object or a :class:`SourceContext`. Then every
+            McStas binding is checked too: that its components, variables and
+            datasets exist, that preprocessing schemas fit, and that values
+            can be cast to their output dtype. Without it, these checks only
+            happen in :func:`write_nexus`. A recipe can be checked against
+            several McStas files this way.
+        entry_number:
+            Entry of a McStas scan file to check, starting at 1.
         retained_warning_bytes:
             Warn about retained template datasets of at least this size.
             ``None`` disables the warning.
@@ -1688,7 +1734,19 @@ class NexusRecipe:
                     ),
                 )
             )
-        return self._validate(snapshot, retained_warning_bytes)
+        report = self._validate(snapshot, retained_warning_bytes)
+        if source is None:
+            if entry_number is not None:
+                raise ValueError("entry_number requires a source")
+            return report
+        from ._writer import _source_diagnostics
+
+        return ValidationReport(
+            (
+                *report.diagnostics,
+                *_source_diagnostics(self, source, entry_number),
+            )
+        )
 
     def _validate(
         self, snapshot: dict[str, NodePlan], threshold: int | None
@@ -1751,6 +1809,11 @@ class NexusRecipe:
                 add("error", location, message)
             for adaptation in node.adaptations:
                 add("warning", path, adaptation)
+            nx_class = node.attributes.get("NX_class")
+            if nx_class is not None and nx_class.kind == "literal":
+                problem = _unknown_nx_class(nx_class.value)
+                if problem:
+                    add("warning", path + "@NX_class", problem)
             if node.edits and len(aliases) > 1:
                 add(
                     "info",
@@ -1923,7 +1986,43 @@ class NexusRecipe:
                     f"Large inherited dataset: {record.logical_bytes} logical bytes; "
                     "inspect retained_datasets() before reusing experimental data",
                 )
+        self._check_mixed_samples(snapshot, add)
         return ValidationReport(tuple(dict.fromkeys(diagnostics)))
+
+    @staticmethod
+    def _check_mixed_samples(snapshot: dict[str, NodePlan], add: Any) -> None:
+        """Warn when one group's datasets come from different sampled sources.
+
+        Separately sampled sources draw independent samples, so their rows do
+        not describe the same events.
+        """
+        groups: dict[Any, tuple[str, dict[int, Any]]] = {}
+        for path, plan in snapshot.items():
+            if plan.kind != "dataset" or path == "/":
+                continue
+            parent = snapshot.get(posixpath.dirname(path) or "/")
+            if parent is None:
+                continue
+            for binding in plan.bindings:
+                if binding.kind != "copy" or isinstance(binding.value, str):
+                    continue
+                root = getattr(binding.value, "execution_source", None)
+                if getattr(root, "sampling", None) is None:
+                    continue
+                _, roots = groups.setdefault(
+                    parent.object_key, (posixpath.dirname(path) or "/", {})
+                )
+                roots.setdefault(id(root), root)
+        for group_path, roots in groups.values():
+            if len(roots) > 1:
+                add(
+                    "warning",
+                    group_path,
+                    f"Datasets in this group come from {len(roots)} separately "
+                    "sampled event sources, so their rows describe different "
+                    "events. Take every column from one sampled object to keep "
+                    "them matched.",
+                )
 
     @staticmethod
     def _validate_binding(binding: Binding, path: str, add: Any) -> None:

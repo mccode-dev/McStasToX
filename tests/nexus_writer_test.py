@@ -1399,3 +1399,55 @@ def test_any_provider_finds_results_and_declared_event_dtype_is_kept(
         assert file["ids"].dtype == np.dtype("int32")
         assert file["ids"].shape == (7,)
         assert file["n_from_column"][()] == file["n_from_transform"][()] == 7
+
+
+def test_validate_with_source_checks_mcstas_bindings_without_sampling(
+    source_file, monkeypatch
+):
+    writer = importlib.import_module("mcstastox._writer")
+    monkeypatch.setattr(
+        writer, "sample_event_chunks", lambda *a, **k: pytest.fail("sampled")
+    )
+    good = mcstastox.event_source(component_name="Detector", variables=("id", "t"))
+    good = good.sample(mcstastox.SamplingSettings(5, seed=1))
+    recipe = mcstastox.create_empty_recipe()
+    recipe.add_dataset("/ids", dtype="int32").copy_from(good["id"])
+    recipe.add_dataset("/raw").copy_from("/entry1/raw")
+    assert recipe.validate().errors == ()
+    assert recipe.validate(source=str(source_file), entry_number=2).errors == ()
+
+    missing_component = mcstastox.event_source(component_name="Nope", variables="id")
+    missing_variable = mcstastox.event_source(
+        component_name="Detector", variables=("id", "energy")
+    )
+    recipe.add_dataset("/bad_component").copy_from(missing_component["id"])
+    recipe.add_dataset("/bad_variable").copy_from(missing_variable["energy"])
+    recipe.add_dataset("/bad_path").copy_from("/entry1/does_not_exist")
+    assert recipe.validate().errors == ()
+    errors = recipe.validate(source=str(source_file)).errors
+    assert {d.path for d in errors} == {
+        "/bad_component",
+        "/bad_variable",
+        "/bad_path",
+    }
+
+
+def test_validate_warns_when_one_group_mixes_sampled_sources():
+    events = mcstastox.event_source(component_name="Detector", variables=("id", "t"))
+    shared = events.sample(mcstastox.SamplingSettings(5, seed=1))
+    recipe = mcstastox.create_empty_recipe()
+    group = recipe.add_group("/entry", nx_class="NXentry")
+    group.add_dataset("id").copy_from(shared["id"])
+    group.add_dataset("t").copy_from(shared["t"])
+    group.add_dataset("raw_id").copy_from(events["id"])
+    other = recipe.add_group("/other", nx_class="NXcollection")
+    other.add_dataset("t").copy_from(
+        events.sample(mcstastox.SamplingSettings(5, seed=1))["t"]
+    )
+    assert not [d for d in recipe.validate().warnings if "separately" in d.message]
+
+    group.add_dataset("t_again").copy_from(
+        events.sample(mcstastox.SamplingSettings(5, seed=1))["t"]
+    )
+    warnings = [d for d in recipe.validate().warnings if "separately" in d.message]
+    assert [d.path for d in warnings] == ["/entry"]

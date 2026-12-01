@@ -1,8 +1,8 @@
-# Custom NeXus: Guarantees and Limitations
+# Guarantees and Limitations
 
 This page collects, in one place, what the custom NeXus writer guarantees,
 what it leaves to you, and where its limits are. The
-[guide](custom_nexus.md) links here instead of repeating these points.
+[guide](guide.md) links here instead of repeating these points.
 
 ## What the writer guarantees
 
@@ -25,7 +25,8 @@ numbers that fit the type, and pixel IDs missing from a `map_values` table are
 errors. Nothing is silently rounded, truncated or dropped.
 
 **Nothing runs early.** Building, validating and summarizing a recipe reads
-only metadata. Callbacks run and events are read only during `write_nexus`.
+only metadata, also when `validate(source=...)` checks it against a McStas
+file. Callbacks run and events are read only during `write_nexus`.
 
 **Reusable recipes.** A recipe can be written many times. Each write reads the
 inputs again and samples afresh.
@@ -39,7 +40,7 @@ target software expects, so these are your responsibility:
   and converting values with `convert_units` does not set it.
 - **Pulse structure.** `event_time_zero` and `event_index` are never inferred
   from McStas times; write them explicitly, as in
-  [Write events for one detector](custom_nexus.md#write-events-for-one-detector).
+  [Write events for one detector](guide.md#write-events-for-one-detector).
   `ordered=True` keeps read order, which is not time order.
 - **Detector numbering and geometry.** McStas pixel IDs are written as they are
   unless you map them. The writer doesn't check them against the instrument

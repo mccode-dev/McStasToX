@@ -32,7 +32,7 @@ extensions = [
     'sphinx_autodoc_typehints',
     'sphinx_copybutton',
     'sphinx_design',
-    'sphinxcontrib.mermaid',
+    'sphinx.ext.graphviz',
     'nbsphinx',
     'myst_parser',
 ]
@@ -55,8 +55,21 @@ myst_enable_extensions = [
 
 myst_heading_anchors = 3
 
-# Render ```mermaid code fences in Markdown pages as diagrams.
-myst_fence_as_directive = ["mermaid"]
+# Diagrams are drawn by Graphviz at build time as static SVG images, so pages
+# need no JavaScript to show them. A white background keeps them readable in
+# the dark theme.
+graphviz_output_format = "svg"
+graphviz_dot_args = [
+    "-Gfontname=Helvetica",
+    "-Nfontname=Helvetica",
+    "-Efontname=Helvetica",
+    "-Gbgcolor=white",
+    "-Gpad=0.2",
+    "-Nshape=box",
+    "-Nstyle=rounded",
+    "-Nfontsize=11",
+    "-Efontsize=9",
+]
 
 autodoc_type_aliases = {
     'array_like': 'array_like',

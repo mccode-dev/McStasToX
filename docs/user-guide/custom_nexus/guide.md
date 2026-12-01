@@ -1,9 +1,9 @@
-# Custom NeXus: Guide
+# Guide
 
 This guide is organized by task. Each section explains when you need it and
-shows a short example. Read [Concepts](custom_nexus_concepts.md) first if the
+shows a short example. Read [Concepts](concepts.md) first if the
 terms *template file* and *recipe* are new, and try the
-[quick start](custom_nexus_quickstart.md) to see a complete script.
+[quick start](quickstart.md) to see a complete script.
 
 All examples use `import mcstastox as mx`.
 
@@ -34,7 +34,7 @@ Creating and editing the recipe doesn't modify the template file, and very
 little of it is read until you inspect or write the recipe.
 
 Without a template file, start from `mx.create_empty_recipe()` and build every
-group yourself, as in the [quick start](custom_nexus_quickstart.md).
+group yourself, as in the [quick start](quickstart.md).
 
 ## Get an overview of the template file
 
@@ -95,6 +95,11 @@ sim.add_dataset("wavelength", 1.8, units="angstrom")
 
 `units=` only sets the `units` attribute; the values are not converted.
 
+A class name that is not a NeXus base class, such as a misspelled
+`"NXentyr"`, gives a warning straight away, with a suggestion such as
+"did you mean 'NXentry'?". It is still allowed, for facilities that use their
+own classes.
+
 ### Choosing a dtype
 
 Declare the output type when you add the dataset, and leave out the shape. The
@@ -148,15 +153,60 @@ IDs may need to be renumbered, and times converted to other units or corrected.
 Some instruments also need events dropped or pixels assigned from positions
 *before* sampling. The event pipeline is where all of this happens.
 
-```mermaid
-flowchart LR
-    A[McStas events] --> B["Filter zeros<br/>(optional)"]
-    B --> C["Preprocess<br/>(optional)"]
-    C --> D["Sample<br/>(optional)"]
-    D --> E["Transform<br/>(optional)"]
-    E --> F[Output datasets]
-    D -. statistics .-> G["Duration and<br/>counts"]
+One event source can feed several output datasets. For example, a McStas
+detector records both the time `t` and the pixel `id` of each event; after
+sampling, the times go to `event_time_offset` and the IDs to `event_id`. The
+stages up to sampling run once and are shared; after that, each output has its
+own optional conversions.
+
+```{graphviz}
+:alt: Event pipeline. Shared stages, run once per event source: McStas events, then optional filter zeros, optional preprocess and optional sample, with optional statistics such as the duration when sampling was performed. The stream then splits into independent outputs: column t through an optional transform into a required output dataset, and column id through an optional transform into further optional output datasets.
+:align: center
+
+digraph pipeline {
+    rankdir=LR;
+    compound=true;
+    node [fillcolor=white];
+
+    subgraph cluster_shared {
+        label="Shared: runs once per event source";
+        style="rounded,filled"; fillcolor="#eef3f8"; color="#8aa0b6";
+        events [label="McStas events\n(id, t, p, ...)", style="rounded,filled"];
+        filter [label="Filter zeros\n(optional)", style="rounded,dashed,filled"];
+        pre [label="Preprocess\n(optional)", style="rounded,dashed,filled"];
+        sample [label="Sample\n(optional)", style="rounded,dashed,filled"];
+        statistics [label="Statistics, e.g. duration\n(optional, only if\nsampling was performed)", style="rounded,dashed,filled"];
+        events -> filter -> pre -> sample;
+        sample -> statistics [style=dashed];
+        { rank=same; sample; statistics; }
+    }
+
+    subgraph cluster_outputs {
+        label="Per output: each one independent";
+        style="rounded,filled"; fillcolor="#f6f3ea"; color="#b6a68a";
+        t_transform [label="Transform t\n(optional)", style="rounded,dashed,filled"];
+        t_output [label="Output dataset\ne.g. event_time_offset", style="rounded,filled"];
+        id_transform [label="Transform id\n(optional)", style="rounded,dashed,filled"];
+        id_output [label="More output datasets\n(optional)\ne.g. event_id", style="rounded,dashed,filled"];
+        t_transform -> t_output;
+        id_transform -> id_output;
+    }
+
+    sample -> t_transform [label="column t"];
+    sample -> id_transform [label="column id", style=dashed];
+
+    subgraph cluster_legend {
+        label="Legend"; style=rounded; color="#bbbbbb";
+        required [label="Required", style="rounded,filled"];
+        optional [label="Optional", style="rounded,dashed,filled"];
+        required -> optional [style=invis];
+    }
+}
 ```
+
+Only two things are required: the McStas events and at least one output. All
+other steps are optional and are marked "(optional)" with a dashed outline.
+The pipeline only runs if at least one dataset or attribute uses it.
 
 The stages run in this order, one batch of events at a time:
 
@@ -167,12 +217,19 @@ The stages run in this order, one batch of events at a time:
   from positions. See [Preprocess events before sampling](#preprocess-events-before-sampling).
 - **Sample**: `events.sample(mx.SamplingSettings(...))` draws unit-weight events
   in proportion to their weights. See [Sample events](#sample-events).
-- **Transform**: column methods such as `convert_units` and `map_values`, or
-  `events.transform(...)`, compute output values from the sampled events. They
-  keep every event and its order. See
+- **Split into outputs**: every `copy_from(events[name])` takes one column of
+  the same stream. All outputs of one source receive the same events in the same
+  order, so row *i* describes the same neutron in every dataset.
+- **Transform**: each output can convert its own column independently, for
+  example `events["t"].convert_units("s", "us")` for one dataset and
+  `events["id"].map_values(...)` for another. A multi-column
+  `events.transform(...)` can feed several outputs and is computed once per
+  batch. Transforms keep every event and its order. See
   [Compute columns after sampling](#compute-columns-after-sampling).
-- **Statistics**: the number of events and the effective duration of the sample
-  can be written into the file with `set_from_result`.
+- **Statistics**: when the source is sampled, the effective duration of the
+  sample and its total weight can be written into the file with
+  `set_from_result`. They belong to the source, not to one output, so every
+  output of the source shares them.
 
 Creating the pipeline doesn't read any events. The pipeline only runs during
 `write_nexus`, and only if a dataset or attribute uses it. For example, if you
@@ -250,16 +307,47 @@ events = mx.event_source(component_name="detector", variables=("id", "t"))
 sampled = events.sample(mx.SamplingSettings(n_samples=100_000, seed=42))
 ```
 
-**All bindings to the same sampled source receive the same sample.** Above,
-`event_id` and `event_time_offset` both come from `events`, so row *i* in both
-datasets describes the same neutron. Two separate sources, even with identical
-settings, give two independent samples, so build each source once and reuse it.
-
 - `seed` makes the sample reproducible for the same input file and settings.
 - `ordered=True` keeps the sampled events in the order they were read. This is
   not time order.
 - The weights are read from `p`. For another column, pass the same
   `weight_key` to `event_source` and `SamplingSettings`.
+
+### Reuse one sampled object for matching columns
+
+Every `.sample(...)` call creates a separate sampled source, and each one is
+sampled on its own when the file is written. To keep columns matched row by
+row, call `.sample(...)` once and take every column from that object:
+
+```python
+sampled = events.sample(mx.SamplingSettings(n_samples=100_000, seed=42))
+recipe["/entry/events/event_id"].copy_from(sampled["id"])
+recipe["/entry/events/event_time_offset"].copy_from(sampled["t"])
+```
+
+Here row *i* of `event_id` and row *i* of `event_time_offset` describe the same
+neutron. Compare with two sampled objects:
+
+```python
+sampled_ids = events.sample(mx.SamplingSettings(n_samples=100_000))
+sampled_times = events.sample(mx.SamplingSettings(n_samples=100_000))
+recipe["/entry/events/event_id"].copy_from(sampled_ids["id"])
+recipe["/entry/events/event_time_offset"].copy_from(sampled_times["t"])
+```
+
+:::{warning}
+This draws two independent samples, so the IDs and times in the same row
+belong to different neutrons. Detector images and time spectra each look
+right on their own, but every correlation between pixel and time is lost.
+
+With the same `seed`, both samples happen to come out identical and the
+columns line up. Don't rely on that: changing one seed, or sampling settings,
+breaks it without an error.
+:::
+
+Separate samples are only useful when the outputs should be independent, for
+example two output files with different sample sizes. `validate()` warns when
+datasets in the same group come from different sampled objects.
 
 ### Effective duration
 
@@ -422,14 +510,22 @@ McStas scans write one entry per scan point. Choose one with
 
 ## Check and write the file
 
-Before writing, check the recipe:
+Before writing, check the recipe. Pass the McStas file to also check
+everything the recipe reads from it:
 
 ```python
-report = recipe.validate()
+report = recipe.validate(source="simulation/mccode.h5")
 for diagnostic in report.diagnostics:
     print(diagnostic.severity, diagnostic.path, diagnostic.message)
 report.raise_if_errors()
 ```
+
+With `source`, `validate` checks that the McStas components, variables and
+datasets you use exist, that preprocessing schemas fit, and that values can be
+cast to their output dtypes. It reads only metadata, so it is quick even for
+large files, and no events are read or sampled. Without `source`, only the
+recipe itself is checked; `write_nexus` always runs the full checks before it
+starts writing. The same recipe can be checked against several McStas files.
 
 - **Errors** block writing.
 - **Warnings** point at likely mistakes, such as a very large retained dataset.
@@ -480,5 +576,5 @@ the instrument software expects. Before relying on a file, check:
   measurement?
 
 Then load the file in the target software. [Guarantees and
-limitations](custom_nexus_limits.md) lists what the writer does and does not
+limitations](limits.md) lists what the writer does and does not
 check.

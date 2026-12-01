@@ -1,27 +1,38 @@
-# Quick Start: Write a NeXus Event File
+# Quick Start
 
 This page writes a NeXus file with three neutron events, then reopens it. It
 needs no McStas simulation and no template file, so it is the quickest way to
 see how a recipe turns into a file. It uses McStasToX, NumPy and h5py; see
-[Installation](installation.md).
+[Installation](../installation.md).
 
 If the terms *recipe* or *template file* are new, read
-[Custom NeXus: Concepts](custom_nexus_concepts.md) first.
+[Concepts](concepts.md) first.
 
 ## What we will write
 
 The file contains one entry with a title, a start time and an event group:
 
-```mermaid
-flowchart TD
-    root["/"] --> entry["entry<br/><i>NXentry</i>"]
-    entry --> title["title"]
-    entry --> start["start_time"]
-    entry --> events["events<br/><i>NXevent_data</i>"]
-    events --> id["event_id"]
-    events --> tof["event_time_offset"]
-    events --> tzero["event_time_zero"]
-    events --> index["event_index"]
+```{graphviz}
+:alt: The file tree written by the quick start.
+:align: center
+
+digraph quickstart {
+    rankdir=TB;
+    node [style=solid];
+    root [label="/"];
+    entry [label="entry\nNXentry"];
+    events [label="events\nNXevent_data"];
+    node [style=rounded];
+    title; start_time; event_id; event_time_offset; event_time_zero; event_index;
+    root -> entry;
+    entry -> title;
+    entry -> start_time;
+    entry -> events;
+    events -> event_id;
+    events -> event_time_offset;
+    events -> event_time_zero;
+    events -> event_index;
+}
 ```
 
 The [`NXevent_data`](https://manual.nexusformat.org/classes/base_classes/NXevent_data.html)
@@ -45,15 +56,10 @@ The script below:
 2. adds groups with `add_group(..., nx_class=...)` and datasets with
    `add_dataset(name, value, units=...)`;
 3. checks the recipe with `validate()`;
-4. writes the file with `write_nexus()`;
+4. writes `tiny-events.nxs` with `write_nexus()`;
 5. reopens the file with h5py and checks two datasets.
 
 The `units=` argument only labels the values; it does not convert them.
-
-Download {download}`write_tiny_nexus.py <examples/write_tiny_nexus.py>`
-and run `python write_tiny_nexus.py` in a writable directory. It creates
-`tiny-events.nxs`. `write_nexus` does not overwrite existing files, so delete
-`tiny-events.nxs` before running the script again.
 
 ```{literalinclude} examples/write_tiny_nexus.py
 :language: python
@@ -97,7 +103,7 @@ The last line confirms two events in the first pulse and one in the second.
 
 ## Next steps
 
-- [Guide](custom_nexus.md): start from a template file, read McStas events,
+- [Guide](guide.md): start from a template file, read McStas events,
   sample them and write them in an instrument's layout.
-- [Example notebook](custom_nexus_demo.ipynb): run a small McStas simulation
+- [Example notebook](mcstas_example.ipynb): run a small McStas simulation
   and write its events.
