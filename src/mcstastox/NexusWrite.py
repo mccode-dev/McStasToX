@@ -358,7 +358,7 @@ def write_nexus(
             else None
         )
         notify("preflight")
-        validation = template.validate(source=context)
+        validation = template.validate()
         validation.raise_if_errors()
         snapshot = template._snapshot()
         report = WriteReport(
@@ -781,6 +781,10 @@ def write_nexus(
                 for validator in validators:
                     validator(destination)
                 destination.flush()
+            # Reopen after HDF5 has closed so its final writes are included.
+            # A writable descriptor is required by fsync on some platforms.
+            with open(temporary, "r+b") as completed:
+                os.fsync(completed.fileno())
             notify("finalize")
             if overwrite:
                 os.replace(temporary, output)

@@ -291,14 +291,14 @@ def test_acyclic_group_aliases_preserve_distinct_parents_and_nested_children(
     output_path, nested_alias
 ):
     template = mcstastox.create_empty_template()
-    target = template.add_group("/a")
+    target = template.add_group("/a", nx_class=None)
     target.attrs["role"] = "shared target"
-    nested = target.add_group("nested")
+    nested = target.add_group("nested", nx_class=None)
     nested.attrs["depth"] = 1
     nested.add_dataset("values", value=[1, 2, 3]).attrs["units"] = "counts"
-    parent = template.add_group("/z")
+    parent = template.add_group("/z", nx_class=None)
     parent.attrs["owner"] = "distinct parent"
-    own = parent.add_group("own")
+    own = parent.add_group("own", nx_class=None)
     own.attrs["role"] = "local child"
     own.add_dataset("values", value=[4, 5])
     template.create_link("/z/alias", "/a")

@@ -627,6 +627,34 @@ def test_column_pipeline_is_immutable_structured_and_ordered():
         column.operations[0].parameters["factor"] = 10
 
 
+def test_column_descriptors_use_identity_equality_and_hashing():
+    from mcstastox import ColumnOperation as PublicColumnOperation
+
+    assert PublicColumnOperation is ColumnOperation
+    events = event_source(variables="id")
+    first = events["id"].scale(2)
+    second = events["id"].scale(2)
+    for left, right in ((first, second), (first.operations[0], second.operations[0])):
+        assert left == left
+        assert left != right
+        assert len({left, right}) == 2
+        assert {left: "value"}[left] == "value"
+
+
+def test_chunk_operation_preserves_unhandled_callback_exception():
+    error = AttributeError("callback failure")
+
+    def callback(chunk):
+        raise error
+
+    operation = ChunkOperation(callback, {"id": "int64"}, label="example")
+    with pytest.raises(
+        RuntimeError, match=r"Preprocessing.*example.*callback failure"
+    ) as caught:
+        operation.apply({"id": np.array([1])}, context="Preprocessing")
+    assert caught.value.__cause__ is error
+
+
 @pytest.mark.parametrize(
     ("source_unit", "target_unit", "factor"),
     [

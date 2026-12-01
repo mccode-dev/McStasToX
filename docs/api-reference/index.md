@@ -1,5 +1,13 @@
 # API Reference
 
+```{toctree}
+---
+maxdepth: 1
+---
+
+custom_nexus
+```
+
 ## Classes
 
 ```{eval-rst}

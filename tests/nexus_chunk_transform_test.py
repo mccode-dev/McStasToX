@@ -266,8 +266,8 @@ def test_branch_and_chain_share_one_execution_per_output_batch(
     )
     converted = chain["tof"].convert_units("s", "ms").scale(2).offset(3)
     template = create_empty_template()
-    template.add_group("/entry").add_group("events")
-    template.add_group("/analysis").add_group("far")
+    template.add_group("/entry", nx_class=None).add_group("events", nx_class=None)
+    template.add_group("/analysis", nx_class=None).add_group("far", nx_class=None)
     template.add_dataset("/entry/events/pixel").copy_from(left["pixel"])
     template.add_dataset("/entry/events/signal").copy_from(
         left["signal"].scale(2).offset(1)
@@ -703,7 +703,7 @@ def test_summary_and_validation_are_metadata_only_and_share_root_sample_labels(
             "sample_event_chunks",
             _forbidden,
         )
-        template.validate(source=context).raise_if_errors()
+        template.validate().raise_if_errors()
         text = template.summary(source=context)
         assert [
             line.split(":", 1)[0]

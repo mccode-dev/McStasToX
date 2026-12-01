@@ -125,6 +125,8 @@ class SourceContext:
 
         ``()`` reads the whole dataset; integers remove axes, slices retain axes,
         and tuples select multiple axes. Scalar and length-one data stay distinct.
+        The entire selection is materialized in memory; use ``iter_dataset`` to
+        read large selections in batches.
         """
         return self._dataset(path)[selection]
 
@@ -336,6 +338,8 @@ class ChunkOperation:
             }
         except (ValueError, TypeError, KeyError, OverflowError, RuntimeError) as error:
             raise type(error)(f"{context} ({self.description}): {error}") from error
+        except Exception as error:
+            raise RuntimeError(f"{context} ({self.description}): {error}") from error
 
     @property
     def description(self) -> str:
@@ -693,7 +697,7 @@ _UNITS = {
 }
 
 
-@dataclass(frozen=True, repr=False)
+@dataclass(frozen=True, eq=False, repr=False)
 class ColumnOperation:
     """Inspectable transform descriptor; parameters and declared dtype are immutable."""
 
@@ -864,7 +868,7 @@ class EventTransform:
         return f"EventTransform({self.description})"
 
 
-@dataclass(frozen=True, repr=False)
+@dataclass(frozen=True, eq=False, repr=False)
 class EventColumn:
     """One declared source variable and an ordered, row-preserving pipeline.
 

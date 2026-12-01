@@ -178,7 +178,7 @@ def test_descriptors_and_raw_processed_schemas_are_immutable_and_metadata_only(
         assert sampled.schema(context)["id"] == np.dtype("int32")
         assert raw.row_count(context) == len(_RAW)
         assert prepared.row_count(context) is sampled.row_count(context) is None
-        template.validate(source=context).raise_if_errors()
+        template.validate().raise_if_errors()
         assert "voxelize" in template.summary()
         assert "declared output schema" in repr(prepared)
         assert "voxelize" in repr(stage)

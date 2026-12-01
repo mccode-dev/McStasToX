@@ -1,5 +1,11 @@
 # Custom NeXus Files
 
+To write and reopen a small event file without McStas or an input dataset,
+start with the [quick start](custom_nexus_quickstart.md).
+For the design and scientific assumptions behind this workflow, see
+[Custom NeXus: Concepts](custom_nexus_concepts.md). For signatures and return
+values, see the [custom NeXus API reference](../api-reference/custom_nexus.md).
+
 Use `mcstastox.create_template`, `create_empty_template`, `event_source`, and
 `write_nexus` for custom HDF5/NeXus layouts with just NumPy and h5py, without Scipp.
 The package also exports `NexusTemplate`, `SourceContext`, `EventSource`,
@@ -8,14 +14,15 @@ The package also exports `NexusTemplate`, `SourceContext`, `EventSource`,
 For an executable introduction with a real McStas simulation, see
 [Write Sampled Events to a Custom NeXus File](custom_nexus_demo.ipynb). It uses
 an empty template first, then retains McStas metadata and geometry using the
-source file as its reference. Both examples write sampled pixel IDs and
+source file as its reference. Running it requires McStas with NeXus output
+and McStasScript (`python -m pip install mcstasscript`). Both examples write sampled pixel IDs and
 explicitly pulse-relative times; the second replaces only the shared raw event
 table and preserves its group aliases.
 
 A `NexusTemplate` records instructions, not a clone or dataset payloads. Writing
 combines retained original-template content, an optional McStas source, and your
 instructions without modifying either input. Keep inputs complete and unchanged
-through inspection/writing; SWMR reading is not a snapshot.
+through inspection and writing: use completed files and do not change them during either operation.
 
 ## Choose a Layout
 
@@ -33,24 +40,92 @@ Assume a scalar text `title` and length-one text `end_time` wide enough for the 
 Unchanged content, including old events/logs, is retained unless explicitly removed.
 Construction is lazy; inspection uses read-only handles, not persistent h5py objects.
 
-`create_empty_template()` needs no base file or temporary skeleton. Specify the layout
-and NeXus attributes explicitly, using the same editing/writing API. Add parents before
-children. Unbound zero-length datasets remain empty; whole bindings replace them.
+`create_empty_template()` needs no base file or temporary skeleton. It sets the root
+`NX_class` to `NXroot` by default; you can edit or remove it through `template.attrs`.
+Reference-based templates retain their existing root attributes instead. Specify the layout
+and other NeXus attributes using the same editing/writing API. Add parents before
+children. Every `add_group` call requires `nx_class`, for example `nx_class="NXentry"`;
+use `nx_class=None` only for a plain HDF5 group without a NeXus class. Unbound zero-length datasets remain empty; whole bindings replace them.
+
+Both `template.add_dataset(...)` and a group's `add_dataset(...)` accept optional
+`units="..."` to set the new dataset's `units` attribute. This is a label only:
+it does not convert values. Edit `.attrs["units"]` later when needed, including
+for inherited datasets.
+
+## Inspect and Decide What to Retain
+
+```python
+reference = mx.create_template("experimental-run.nxs")
+for retained in reference.retained_datasets(min_bytes=100 * 1024**2):
+    print(retained.path, retained.aliases, retained.logical_bytes, retained.storage_bytes)
+# Only if this group exists and you have decided its contents are obsolete:
+del reference["/entry/old_events"]
+print(reference.validate(retained_warning_bytes=100 * 1024**2).warnings)
+print(reference.summary(limit=20))
+```
+
+Metadata-only audits count hard-linked objects once and show origin, shape, dtype, aliases,
+and full/partial retention. Unknown sizes remain included at any `min_bytes`. Allocated
+storage is not output size; partial updates report original byte counts. Audits reflect
+edits; removing one alias may leave others. Empty templates have no records. Nothing auto-deletes.
+
+Retention warnings are advisory (default 100 MiB/dataset); `retained_warning_bytes=None`
+disables that threshold, not unknown-size reporting. First-release warnings are **diagnostics**
+in `validate()`, `summary()`, and `report.diagnostics`, not Python `warnings`. Errors block writing.
+
+`summary()` labels shared root sources and shows ordered preprocessing, raw dependencies,
+declared schemas, multicolumn/standard transforms, units, bindings, and retention with
+bounded output. Custom callbacks remain opaque: names and `description` labels are not
+verified mathematics or geometry. Neither validation nor summaries run callbacks/sampling.
+`validate()` takes no `source` argument; `summary(source=...)` can accept one but does not
+inspect provider schemas (writer preflight does). Unknown sizes/statistics stay unknown.
+
+## Bind One Source Column
+
+An **event source** describes rows read from a McStas component. A source **column**
+selects one named variable from those rows. A **binding** tells a destination dataset
+where its values come from; it records instructions and does not read the events yet.
+For example, given a template containing `/entry/events/event_id` and a `Detector`
+component with an `id` column:
+
+```python
+raw_events = mx.event_source(component_name="Detector", variables=("id",))
+template["/entry/events/event_id"].copy_from(raw_events["id"])
+```
+
+Without `.sample(...)`, this writes the available rows without sampling (subject to
+any requested filtering or preprocessing). Column names are literal and scoped to the
+selected source component: `id` means that component's `id`, not a guessed equivalent
+in another component. Bind each desired source explicitly. In particular, neither `id`
+nor `t` causes pulse origins, indexes, or time references to be inferred.
 
 ## Event Pipeline
 
 ```text
-raw McStas row chunks -> optional raw zero filtering -> optional preprocessing
-                     -> existing sampler, if requested -> output batches
-                     -> multicolumn/column transforms -> destination projections
+preflight -> build temporary output -> close/sync -> publish
+                  |
+                  +-- optional ordinary dataset copies
+                  +-- if destinations/results consume an event source:
+                  |     source rows -> [raw zero filter] -> [preprocess]
+                  |       -> sampled branch [sampler] --+
+                  |       -> unsampled stream ----------+-> [output transforms]
+                  |                                             -> destinations
+                  |     source results -> optional result fields
+                  +-- optional custom validators
 ```
 
-Preprocessing can derive columns and reject rows **before** selection. Output transforms
-preserve rows and run **after** optional sampling. Without sampling, prepared input chunks
-flow directly into output batching and transforms. These are lazy specifications:
-construction and template inspection do not execute callbacks or sample events.
+Bracketed stages are optional. The event graph runs only when a destination or result
+binding consumes its provider. With sampling, one source produces a
+selected sample shared by its bindings; without sampling, prepared rows stream directly
+into output batches. Preprocessing can derive columns and reject rows before selection;
+output transforms preserve rows after optional sampling. Construction and inspection do
+not execute callbacks or sample events.
 
 ## One Shared Sample
+
+This recipe writes two event columns under `NXevent_data`. A reader that groups
+events by pulse also needs pulse times and indexes. For an example that includes
+both, see the [quick start](custom_nexus_quickstart.md).
 
 Illustrative input `simulation/mccode.h5` must have `entry2`, component `Detector`,
 exact variables `id`, `t`, `p`, and only IDs 0, 1, 2. Assume `t` in seconds and finite,
@@ -60,14 +135,12 @@ nonnegative count-rate weights `p` with a positive sum. Adapt these to your inst
 import mcstastox as mx
 
 template = mx.create_empty_template()
-entry = template.add_group("/entry")
-entry.attrs["NX_class"] = "NXentry"
+entry = template.add_group("/entry", nx_class="NXentry")
 entry.add_dataset("title", value="McStas events in a custom layout")
-output_events = entry.add_group("events")
-output_events.attrs["NX_class"] = "NXevent_data"
+output_events = entry.add_group("events", nx_class="NXevent_data")
 output_events.add_dataset("event_id", shape=(0,), dtype="int64")
-output_events.add_dataset("event_time_offset", shape=(0,), dtype="float64")
-entry.add_dataset("duration", shape=(), dtype="float64")
+output_events.add_dataset("event_time_offset", shape=(0,), dtype="float64", units="us")
+entry.add_dataset("duration", shape=(), dtype="float64", units="s")
 
 events = mx.event_source(
     component_name="Detector", variables=("id", "t"), read_chunk_size=100_000,
@@ -78,9 +151,7 @@ template["/entry/events/event_id"].copy_from(
 template["/entry/events/event_time_offset"].copy_from(
     events["t"].convert_units("s", "us", dtype="float64")
 )
-template["/entry/events/event_time_offset"].attrs["units"] = "us"
 template["/entry/duration"].set_from_result(events, "effective_duration")
-template["/entry/duration"].attrs["units"] = "s"
 
 template.validate().raise_if_errors()
 print(template.summary())
@@ -200,66 +271,6 @@ rejected-stream statistics are not provided. Keep original simulation duration a
 synthetic clock spans separate. Empty/no-positive accepted streams still need the explicit
 duration fallback described above.
 
-## Inspect and Clean
-
-```python
-reference = mx.create_template("experimental-run.nxs")
-for retained in reference.retained_datasets(min_bytes=100 * 1024**2):
-    print(retained.path, retained.aliases, retained.logical_bytes, retained.storage_bytes)
-# Only if this group exists and you have decided its contents are obsolete:
-del reference["/entry/old_events"]
-print(reference.validate(retained_warning_bytes=100 * 1024**2).warnings)
-print(reference.summary(limit=20))
-```
-
-Metadata-only audits count hard-linked objects once and show origin, shape, dtype, aliases,
-and full/partial retention. Unknown sizes remain included at any `min_bytes`. Allocated
-storage is not output size; partial updates report original byte counts. Audits reflect
-edits; removing one alias may leave others. Empty templates have no records. Nothing auto-deletes.
-
-Retention warnings are advisory (default 100 MiB/dataset); `retained_warning_bytes=None`
-disables that threshold, not unknown-size reporting. First-release warnings are **diagnostics**
-in `validate()`, `summary()`, and `report.diagnostics`, not Python `warnings`. Errors block writing.
-
-`summary()` labels shared root sources and shows ordered preprocessing, raw dependencies,
-declared schemas, multicolumn/standard transforms, units, bindings, and retention with
-bounded output. Custom callbacks remain opaque: names and `description` labels are not
-verified mathematics or geometry. Neither validation nor summaries run callbacks/sampling;
-their `source=` does not inspect schemas (writer preflight does). Unknown sizes/statistics
-stay unknown.
-
-## Source Access and Copies
-
-`SourceContext(path, entry_number=2)` owns a full file path (default entry 1); use a
-context manager. The writer closes owned inputs on success/failure.
-`Read("simulation", filename="mccode.h5", entry_number=2)` takes a directory instead.
-An open `Read`/`SourceContext` is borrowed with its selected entry: keep it open and close
-it yourself. Conflicting entry overrides/closed handles fail. Static writes can omit `source`.
-
-`node.set_from(callback, description="...")` passes a `SourceContext` for small calculations.
-`ctx.raw` is file-wide; `ctx.mcstas`, `ctx.entry_name`, and `ctx.entry.raw` use the selected entry.
-`ctx.read("/entry1/title")` preserves raw dtype; `ctx.entry.read_text("title")` decodes
-entry-relative UTF-8 without parsing numbers. `selection=()` reads all; integers remove
-axes, slices/tuples select axes. `iter_dataset(...)` batches the first retained axis, without tiling.
-
-For an arbitrary root-absolute source dataset, assume `/entry` already exists:
-
-```python
-template.add_dataset("/entry/copied_values").copy_from(
-    "/entry1/data/values", read_chunk_size=100_000, write_chunk_size=50_000,
-    chunks=(4096,),  # Physical HDF5 chunks; this example assumes a 1D source.
-)
-```
-
-Root-absolute paths ignore entry selection; the dataset must permit the chunk shape.
-Ordinary/retained copies use bounded batches with multidimensional tiling, scalar/empty
-support, not full materialization. Each ordinary-copy tile is limited by the read/write
-batch size in elements; event batches count rows. Neither is a byte budget. Physical HDF5
-`chunks`, compression, and `maxshape` are distinct. Whole bindings can replace shape/dtype;
-`set_value(..., selection=...)` updates selections. Event-source bindings require whole
-datasets, not selected projections. Later literal/callback/result selection patches follow
-their recorded order. Source attributes do not replace destination attributes.
-
 ## Transforms and Memory
 
 `EventColumn` chains `.scale(factor, dtype=...)`, `.offset(value, dtype=...)`,
@@ -340,7 +351,46 @@ adapter/provider work. They do not implement MAGIC post-sampling TOF thinning or
 mode. Facility-specific acceptance and production-size memory/performance benchmarks
 remain unverified.
 
-## Links and Publication
+## Source Access and Copies
+
+`SourceContext(path, entry_number=2)` owns a full file path (default entry 1); use a
+context manager. The writer closes owned inputs on success/failure.
+`Read("simulation", filename="mccode.h5", entry_number=2)` takes a directory instead.
+An open `Read`/`SourceContext` is borrowed with its selected entry: keep it open and close
+it yourself. Conflicting entry overrides/closed handles fail. Static writes can omit `source`.
+
+`node.set_from(callback, description="...")` passes a `SourceContext` for small calculations.
+`ctx.raw` is file-wide; `ctx.mcstas`, `ctx.entry_name`, and `ctx.entry.raw` use the selected entry.
+`ctx.read("/entry1/title")` preserves raw dtype; `ctx.entry.read_text("title")` decodes
+entry-relative UTF-8 without parsing numbers. `selection=()` reads all; integers remove
+axes, slices/tuples select axes. `iter_dataset(...)` batches the first retained axis, without tiling.
+
+For an arbitrary root-absolute source dataset, assume `/entry` already exists:
+
+```python
+template.add_dataset("/entry/copied_values").copy_from(
+    "/entry1/data/values", read_chunk_size=100_000, write_chunk_size=50_000,
+    chunks=(4096,),  # Physical HDF5 chunks; this example assumes a 1D source.
+)
+```
+
+Root-absolute paths ignore entry selection; the dataset must permit the chunk shape.
+Ordinary/retained copies use bounded batches with multidimensional tiling, scalar/empty
+support, not full materialization. Each ordinary-copy tile is limited by the read/write
+batch size in elements; event batches count rows. Neither is a byte budget. Physical HDF5
+`chunks`, compression, and `maxshape` are distinct. Whole bindings can replace shape/dtype;
+`set_value(..., selection=...)` updates selections. Event-source bindings require whole
+datasets, not selected projections. Later literal/callback/result selection patches follow
+their recorded order. Source attributes do not replace destination attributes.
+
+## Review, Links and Publication
+
+Before publication, check the intended consumer's needs:
+
+- Are numerical values and their unit attributes consistent?
+- Do event IDs match the detector numbering and geometry?
+- Are pulse times, event indexes, and time references present when the consumer needs them?
+- Is the provenance clear, including retained metadata and any sampling conventions?
 
 Use `template.move(old_path, new_path, repair_links=True)` for relocation and
 `template.repair_links(old_path, new_path)` for incoming paths. Repairs cover resolvable
@@ -378,7 +428,11 @@ report key, not a separate execution/statistics record. Result callbacks receive
 stats, not an open output.
 
 Writing rejects input/output aliases, requires `overwrite=True` for existing output, and
-publishes atomically from a same-directory temporary file after result bindings/validators.
+publishes atomically from a same-directory temporary file after result bindings and
+validators finish. The writer closes and syncs the temporary file before publication.
+It does not sync the directory, so the final filename is not guaranteed to survive
+a system crash. If an interrupted write leaves a temporary file behind, remove it
+only after confirming that no writer is still using it.
 Failure cleans up, preserving existing output. Checks prevent overflow/truncation; compatible
 inherited attributes/storage settings remain, with explicit correction or reported adaptations.
 Alias protection includes resolved source datasets and retained external-link dependencies.

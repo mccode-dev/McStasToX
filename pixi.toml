@@ -47,6 +47,7 @@ mcstas = ">=3.4"
 
 [feature.docs.pypi-dependencies]
 mcstastox = { path = "./", editable = true, extras = ["scipp", "docs"] }
+chexus = ">=26.9.0"
 
 
 [feature.docs.tasks.docs]

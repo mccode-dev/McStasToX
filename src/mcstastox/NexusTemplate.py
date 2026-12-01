@@ -481,11 +481,13 @@ class NodeProxy:
     def __delitem__(self, path: str) -> None:
         del self._template[self._child_path(path)]
 
-    def add_group(self, path: str) -> NodeProxy:
-        return self._template.add_group(self._child_path(path))
+    def add_group(self, path: str, *, nx_class: str | None) -> NodeProxy:
+        return self._template.add_group(self._child_path(path), nx_class=nx_class)
 
-    def add_dataset(self, path: str, **kwargs: Any) -> NodeProxy:
-        return self._template.add_dataset(self._child_path(path), **kwargs)
+    def add_dataset(
+        self, path: str, *, units: str | None = None, **kwargs: Any
+    ) -> NodeProxy:
+        return self._template.add_dataset(self._child_path(path), units=units, **kwargs)
 
     def describe(self, description: str) -> NodeProxy:
         _options(description)
@@ -668,6 +670,7 @@ class NexusTemplate:
         self._repairs: list[tuple[str, str]] = []
         if self.base_path is None:
             self._root = self._new_node("group")
+            self.attrs["NX_class"] = "NXroot"
 
     def _new_node(self, kind: str, **kwargs: Any) -> _Node:
         self._next_key += 1
@@ -824,10 +827,16 @@ class NexusTemplate:
         self._edit(parent, posixpath.dirname(path) or "/", f"child:{name}", node.key)
         return NodeProxy(self, path)
 
-    def add_group(self, path: str) -> NodeProxy:
+    def add_group(self, path: str, *, nx_class: str | None) -> NodeProxy:
+        """Add a group, optionally setting its NX_class attribute."""
+        if nx_class is not None and not isinstance(nx_class, str):
+            raise TypeError("nx_class must be a string or None")
         path = _path(path)
         self._parent(path)
-        return self._insert(path, self._new_node("group"))
+        group = self._insert(path, self._new_node("group"))
+        if nx_class is not None:
+            group.attrs["NX_class"] = nx_class
+        return group
 
     @staticmethod
     def _creation(values: dict[str, Any]) -> dict[str, Any]:
@@ -851,7 +860,16 @@ class NexusTemplate:
             result["chunks"] = _shape(result["chunks"])
         return result
 
-    def add_dataset(self, path: str, value: Any = _UNSET, **creation: Any) -> NodeProxy:
+    def add_dataset(
+        self,
+        path: str,
+        value: Any = _UNSET,
+        *,
+        units: str | None = None,
+        **creation: Any,
+    ) -> NodeProxy:
+        if units is not None and not isinstance(units, str):
+            raise TypeError("units must be a string or None")
         path = _path(path)
         spec = self._creation(creation)
         parent, name = self._parent(path)
@@ -866,7 +884,10 @@ class NexusTemplate:
         node = self._new_node("dataset", creation=spec, explicit_creation=set(creation))
         if value is not _UNSET:
             node.bindings.append(Binding("literal", value))
-        return self._insert(path, node)
+        dataset = self._insert(path, node)
+        if units is not None:
+            dataset.attrs["units"] = units
+        return dataset
 
     def __delitem__(self, path: str) -> None:
         path = _path(path)
@@ -1147,13 +1168,14 @@ class NexusTemplate:
 
     def validate(
         self,
-        source: Any = None,
+        *,
         retained_warning_bytes: int | None = 100 * 1024**2,
     ) -> ValidationReport:
-        """Inspect metadata only; provider execution/schema validation is writer-owned.
+        """Validate metadata without inspecting a source or executing providers.
 
         The threshold is advisory. ``None`` disables large-inheritance warnings.
-        Callbacks and result selectors are never invoked, even with a source.
+        Provider execution and schema validation are the writer's responsibility;
+        callbacks and result selectors are never invoked here.
         Whole dynamic bindings defer selected rank, bounds, and broadcasting
         checks to the writer; selection syntax and known dtypes are still checked.
         """
@@ -1828,5 +1850,5 @@ def create_template(path: str | Path) -> NexusTemplate:
 
 
 def create_empty_template() -> NexusTemplate:
-    """Create an empty root with no file, temporary file, or assumed NX layout."""
+    """Create an NXroot with no file, temporary file, or assumed child layout."""
     return NexusTemplate()

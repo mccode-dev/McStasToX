@@ -38,11 +38,18 @@
 
 ## Quick Start
 
-::::{grid} 1
+::::{grid} 1 2 2 2
 
 :::{grid-item-card} {octicon}``eye;1em`` Quick Start with Overall Guide
 :link: user-guide/overall_demo.ipynb
 
+:::
+
+:::{grid-item-card} Custom NeXus: Concepts
+:link: user-guide/custom_nexus_concepts
+:link-type: doc
+
+Learn how to choose a layout and write McStas data for a target NeXus reader.
 :::
 
 ::::

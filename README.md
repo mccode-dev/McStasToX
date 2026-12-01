@@ -103,14 +103,18 @@ variance is propagated from the McStas weight variance `sum(weight**2)`.
 
 Describe a custom output with `create_template(reference_file)` or
 `create_empty_template()`, then write it with `write_nexus`. Templates record
-instructions without modifying their reference files. Shared event sources
+instructions without modifying their reference files. A fresh template starts
+with an `NXroot` group, and `add_dataset(..., units="s")` labels values in
+seconds without converting them. Shared event sources
 can preprocess raw columns to derive IDs/reject rows before sampling, then
 populate aligned destination arrays or tables through row-preserving multicolumn
 transforms, ID mappings, and unit conversions. Sampling-result metadata uses
 accepted weights. Retained-data audits and summaries help inspect and clean
 experimental reference files before writing.
 
-See the [custom NeXus guide](docs/user-guide/custom_nexus.md) for complete examples,
-supported HDF5 features, and memory limits. Sampling uses the existing sampler
+Start with [Custom NeXus: Concepts](docs/user-guide/custom_nexus_concepts.md),
+or run [Quick Start: Write a NeXus Event File](docs/user-guide/custom_nexus_quickstart.md)
+without a simulation. See [Custom NeXus Files](docs/user-guide/custom_nexus.md)
+for recipes, supported HDF5 features, and memory limits. Sampling uses the existing sampler
 and retains the requested sample in memory; output batching does not remove
 that cost. Only NumPy and h5py are required.

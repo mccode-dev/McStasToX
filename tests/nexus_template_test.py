@@ -94,13 +94,53 @@ def test_constructors_and_repr_are_lazy(tmp_path, monkeypatch):
     assert "base=empty" in empty.summary()
 
 
+def test_empty_root_default_and_reference_root_preservation(tmp_path):
+    empty = create_empty_template()
+    assert empty.attrs["NX_class"].binding.value == "NXroot"
+    del empty.attrs["NX_class"]
+    assert "NX_class" not in empty.attrs
+
+    path = tmp_path / "reference.nxs"
+    with h5py.File(path, "w") as file:
+        file.attrs["NX_class"] = "custom"
+    assert create_template(path).attrs["NX_class"].binding.value == "custom"
+    with h5py.File(path, "w"):
+        pass
+    assert "NX_class" not in create_template(path).attrs
+
+
+def test_dataset_units_are_attributes_and_validate_before_mutation(tmp_path):
+    from mcstastox import write_nexus
+
+    template = create_empty_template()
+    group = template.add_group("/entry", nx_class="NXentry")
+    direct = template.add_dataset("/direct", [1, 2], units="mm")
+    relative = group.add_dataset("relative", value=[3, 4], units="s")
+    assert direct.attrs["units"].binding.value == "mm"
+    assert relative.attrs["units"].binding.value == "s"
+    assert "units" not in direct.creation
+    assert "units" not in group.add_dataset("plain", value=1).attrs
+    for add, path in ((template.add_dataset, "/bad"), (group.add_dataset, "bad")):
+        with pytest.raises(TypeError, match="units"):
+            add(path, value=1, units=42)
+    assert "/bad" not in template
+    assert "/entry/bad" not in template
+
+    output = tmp_path / "units.nxs"
+    write_nexus(template, output)
+    with h5py.File(output, "r") as file:
+        assert file.attrs["NX_class"] == "NXroot"
+        assert file["direct"].attrs["units"] == "mm"
+        np.testing.assert_array_equal(file["direct"][:], [1, 2])
+        assert file["entry/relative"].attrs["units"] == "s"
+        np.testing.assert_array_equal(file["entry/relative"][:], [3, 4])
+
+
 def test_empty_layout_and_intentionally_empty_datasets(no_payload_reads):
     template = create_empty_template()
-    entry = template.add_group("/entry")
-    entry.attrs["NX_class"] = "NXentry"
+    entry = template.add_group("/entry", nx_class="NXentry")
     entry.add_dataset("title", value="Simulated events")
-    events = entry.add_group("events")
-    events.attrs["NX_class"] = "NXevent_data"
+    events = entry.add_group("events", nx_class="NXevent_data")
     dataset = events.add_dataset("id", shape=(0,), dtype="int64", maxshape=(None,))
     assert dataset.describe("Aligned detector IDs") is dataset
     assert "Aligned detector IDs" in template.summary()
@@ -116,6 +156,34 @@ def test_empty_layout_and_intentionally_empty_datasets(no_payload_reads):
     assert snapshot["/entry"].attributes["NX_class"].kind == "literal"
     assert template.retained_datasets() == []
     template.validate().raise_if_errors()
+
+
+def test_add_group_nx_class_contract_and_attribute_edits(base_file):
+    template = create_template(base_file)
+    entry = template["/entry"]
+    inherited = entry.attrs["NX_class"].binding.value
+    plain = template.add_group("/plain", nx_class=None)
+    assert "NX_class" not in plain.attrs
+    child = entry.add_group("custom", nx_class="not-a-schema-class")
+    assert child.attrs["NX_class"].binding.value == "not-a-schema-class"
+    child.attrs["NX_class"] = "NXcollection"
+    assert child.attrs["NX_class"].binding.value == "NXcollection"
+    del child.attrs["NX_class"]
+    assert "NX_class" not in child.attrs
+    assert entry.attrs["NX_class"].binding.value == inherited
+
+
+@pytest.mark.parametrize("proxy", [False, True])
+def test_add_group_requires_keyword_and_rejects_invalid_class_without_mutation(proxy):
+    template = create_empty_template()
+    parent = template["/"] if proxy else template
+    with pytest.raises(TypeError):
+        parent.add_group("bad")
+    with pytest.raises(TypeError):
+        parent.add_group("bad", "NXentry")
+    with pytest.raises(TypeError, match="nx_class"):
+        parent.add_group("bad", nx_class=42)
+    assert "/bad" not in template
 
 
 def test_targeted_lookup_does_not_materialize_unrelated_tree(
@@ -350,16 +418,16 @@ def test_additions_deletions_parent_conflicts_and_original_file_unchanged(
     original = base_file.read_bytes()
     template = create_template(base_file)
     del template["/entry/fixed"]
-    template.add_group("/entry/analysis").attrs["NX_class"] = "NXcollection"
+    template.add_group("/entry/analysis", nx_class="NXcollection")
     template.add_dataset("/entry/analysis/value", value=42.0, dtype="float32")
     with pytest.raises(ValueError, match="already exists"):
         template.add_dataset("/entry/analysis/value", value=1)
     with pytest.raises(ValueError, match="already exists"):
-        template.add_group("/entry")
+        template.add_group("/entry", nx_class=None)
     with pytest.raises(KeyError):
-        template.add_group("/missing/child")
+        template.add_group("/missing/child", nx_class=None)
     with pytest.raises(TypeError, match="not a group"):
-        template.add_group("/entry/title/child")
+        template.add_group("/entry/title/child", nx_class=None)
     with pytest.raises(TypeError, match="not a dataset"):
         template["/entry"].set_value(1)
     with pytest.raises(ValueError, match="root"):
@@ -538,7 +606,7 @@ def test_summary_is_opaque_bounded_and_tracks_shared_source_identity(no_payload_
     assert "custom callback" in text
     assert "<lambda>" not in text
     assert "user description: User temperature correction" in text
-    template.validate(source=object()).raise_if_errors()
+    template.validate().raise_if_errors()
     for index in range(100):
         template.add_dataset(f"/extra{index}", value=index)
     bounded = template.summary(limit=2)
@@ -596,7 +664,7 @@ def test_real_provider_descriptions_show_transforms_and_sampling_without_executi
     assert "sample1 -> t -> convert s to us" in text
     assert text.index("convert s to us") < text.index("offset by 1")
     assert "sample1 result -> effective_duration" in text
-    report = template.validate(source=object())
+    report = template.validate()
     assert not report.errors
     assert any("conflict with destination units" in d.message for d in report.warnings)
 
@@ -649,7 +717,7 @@ def test_preprocessing_summary_is_shared_bounded_and_metadata_only(
     template.add_dataset("/duration", shape=(), dtype="float64").set_from_result(
         events, "effective_duration"
     )
-    template.validate(source=object()).raise_if_errors()
+    template.validate().raise_if_errors()
     text = template.summary(source=object())
     assert "sample1 -> id" in text
     assert "sample1 -> t" in text
@@ -731,7 +799,7 @@ def test_dynamic_whole_binding_defers_selected_shape_checks(
     assert plan.creation.get("shape") == creation.get("shape")
     assert len(plan.bindings) == 4
     assert plan.bindings[1].selection == 0
-    template.validate(source=object()).raise_if_errors()
+    template.validate().raise_if_errors()
     assert "error /dynamic" not in template.summary(source=object())
 
 
@@ -1254,7 +1322,7 @@ def test_deleting_a_nexus_target_is_diagnosed_without_rewriting_arbitrary_attrs(
 ):
     template = create_empty_template()
     template.add_dataset("/data", value=1)
-    metadata = template.add_group("/metadata")
+    metadata = template.add_group("/metadata", nx_class=None)
     metadata.attrs["target"] = "/data"
     metadata.attrs["unrelated"] = "/data"
     del template["/data"]
@@ -1303,8 +1371,8 @@ def test_existing_group_cycles_terminate_and_block_validation(
 
 def test_unresolvable_relative_links_in_moves_are_explicitly_blocked(no_payload_reads):
     template = create_empty_template()
-    template.add_group("/old")
-    template.add_group("/destination")
+    template.add_group("/old", nx_class=None)
+    template.add_group("/destination", nx_class=None)
     template.create_link("/old/broken", h5py.SoftLink("../missing"))
     template.move("/old", "/destination/new", repair_links=True)
     assert any("Cannot safely repair" in d.message for d in template.validate().errors)
@@ -1316,8 +1384,8 @@ def test_relative_soft_link_repairs_do_not_silently_change_group_alias_targets(
     no_payload_reads,
 ):
     template = create_empty_template()
-    template.add_group("/old")
-    template.add_group("/deep")
+    template.add_group("/old", nx_class=None)
+    template.add_group("/deep", nx_class=None)
     template.add_dataset("/outside", value=1)
     template.add_dataset("/deep/outside", value=2)
     template.create_link("/old/link", h5py.SoftLink("../outside"))
@@ -1335,7 +1403,9 @@ def test_relative_soft_link_repairs_do_not_silently_change_group_alias_targets(
 def test_unsupported_target_array_repairs_can_be_resolved_explicitly(no_payload_reads):
     template = create_empty_template()
     template.add_dataset("/old", value=1)
-    template.add_group("/metadata").attrs["target"] = np.array(["/old", "/old"])
+    template.add_group("/metadata", nx_class=None).attrs["target"] = np.array(
+        ["/old", "/old"]
+    )
     template.move("/old", "/new", repair_links=True)
     assert any(
         "Only scalar or length-one" in d.message for d in template.validate().errors
@@ -1348,8 +1418,8 @@ def test_moves_through_shared_parent_group_aliases_are_explicitly_blocked(
     no_payload_reads,
 ):
     template = create_empty_template()
-    template.add_group("/parent")
-    template.add_group("/destination")
+    template.add_group("/parent", nx_class=None)
+    template.add_group("/destination", nx_class=None)
     template.add_dataset("/parent/value", value=1)
     template.create_link("/alias", "/parent")
     template.move("/parent/value", "/destination/value", repair_links=True)
@@ -1362,7 +1432,7 @@ def test_moves_through_shared_parent_group_aliases_are_explicitly_blocked(
 @pytest.mark.parametrize("path", ["relative", "/bad/../path", "/bad\0path"])
 def test_invalid_output_paths_are_rejected(path):
     with pytest.raises(ValueError, match="root-absolute"):
-        create_empty_template().add_group(path)
+        create_empty_template().add_group(path, nx_class=None)
 
 
 def test_validation_report_contract_and_missing_base(tmp_path):
@@ -1391,6 +1461,14 @@ def test_invalid_thresholds_and_limits_are_rejected(value):
         template.validate(retained_warning_bytes=value)
     with pytest.raises(ValueError, match="limit"):
         template.summary(limit=value)
+
+
+def test_validate_rejects_source_and_positional_threshold():
+    template = create_empty_template()
+    with pytest.raises(TypeError):
+        template.validate(source=object())
+    with pytest.raises(TypeError):
+        template.validate(100)
 
 
 def test_creation_and_binding_input_errors():

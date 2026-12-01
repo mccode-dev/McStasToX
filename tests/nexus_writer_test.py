@@ -4,6 +4,7 @@
 
 import importlib
 import math
+import os
 from pathlib import Path
 
 import h5py
@@ -207,7 +208,7 @@ def test_empty_template_writes_literals_attributes_scalars_and_empty_arrays(
 ):
     template = mcstastox.create_empty_template()
     template.attrs["creator"] = "integration test"
-    entry = template.add_group("/entry")
+    entry = template.add_group("/entry", nx_class=None)
     entry.attrs["NX_class"] = "NXentry"
     entry.add_dataset("title", value="Simulated events")
     entry.add_dataset("scalar", value=np.int32(42))
@@ -454,7 +455,7 @@ def test_source_template_replaces_only_shared_detector_events_and_preserves_meta
     )
     time.attrs["units"] = "us"
     template.create_link(aliases[2], aliases[0])
-    sampling = template.add_group("/entry1/sampling")
+    sampling = template.add_group("/entry1/sampling", nx_class=None)
     duration = sampling.add_dataset("duration", shape=(), dtype="float64")
     duration.set_from_result(events, "effective_duration")
     duration.attrs["units"] = "s"
@@ -585,8 +586,8 @@ def test_one_shared_sample_fans_out_mapped_ids_converted_time_and_duration(
         component_name="Detector", variables=("id", "t", "L"), read_chunk_size=2
     ).sample(settings)
     template = mcstastox.create_empty_template()
-    template.add_group("/entry").add_group("events")
-    template.add_group("/analysis")
+    template.add_group("/entry", nx_class=None).add_group("events", nx_class=None)
+    template.add_group("/analysis", nx_class=None)
     mapping = {0: 1001, 1: 1002, 2: 1010, 3: 1011, 4: 1020}
     batches = []
 
@@ -936,6 +937,86 @@ def test_overwrite_requires_explicit_permission_and_success_replaces_the_output(
     assert set(output_path.parent.iterdir()) == {output_path}
 
 
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_fsync_occurs_after_hdf5_close_and_before_publication(
+    output_path, monkeypatch, overwrite
+):
+    template = mcstastox.create_empty_template()
+    template.add_dataset("/value", value=42)
+    if overwrite:
+        output_path.write_bytes(b"previous output")
+    handles = []
+    calls = []
+    original_fsync = os.fsync
+
+    def sync(fd):
+        assert len(handles) == 1
+        assert not handles[0].id.valid
+        if overwrite:
+            assert output_path.read_bytes() == b"previous output"
+        else:
+            assert not output_path.exists()
+        # Some platforms reject fsync on a read-only descriptor.
+        assert os.write(fd, b"") == 0
+        calls.append(fd)
+        original_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", sync)
+    mcstastox.write_nexus(
+        template, output_path, overwrite=overwrite, validators=(handles.append,)
+    )
+
+    assert len(calls) == 1
+    with h5py.File(output_path, "r") as file:
+        assert file["value"][()] == 42
+    assert set(output_path.parent.iterdir()) == {output_path}
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_fsync_failure_preserves_output_and_cleans_temporary(
+    output_path, monkeypatch, overwrite
+):
+    template = mcstastox.create_empty_template()
+    template.add_dataset("/value", value=42)
+    if overwrite:
+        output_path.write_bytes(b"previous output")
+
+    def fail(fd):
+        raise OSError("injected fsync failure")
+
+    monkeypatch.setattr(os, "fsync", fail)
+    with pytest.raises(OSError, match="injected fsync failure"):
+        mcstastox.write_nexus(template, output_path, overwrite=overwrite)
+
+    if overwrite:
+        assert output_path.read_bytes() == b"previous output"
+        assert set(output_path.parent.iterdir()) == {output_path}
+    else:
+        assert list(output_path.parent.iterdir()) == []
+
+
+def test_no_overwrite_preserves_output_created_during_link_race(
+    output_path, monkeypatch
+):
+    template = mcstastox.create_empty_template()
+    template.add_dataset("/value", value=42)
+    original_link = os.link
+    calls = []
+
+    def race(source, destination):
+        calls.append((source, destination))
+        output_path.write_bytes(b"concurrent output")
+        return original_link(source, destination)
+
+    monkeypatch.setattr(os, "link", race)
+    with pytest.raises(FileExistsError):
+        mcstastox.write_nexus(template, output_path)
+
+    assert len(calls) == 1
+    assert output_path.read_bytes() == b"concurrent output"
+    assert set(output_path.parent.iterdir()) == {output_path}
+
+
 def test_failed_overwrite_preserves_previous_output_and_closes_owned_source(
     source_file, output_path
 ):
@@ -1257,7 +1338,7 @@ def test_moved_retained_data_and_partial_updates_preserve_aliases_and_repair_sof
         file["old/relative"] = h5py.SoftLink("data")
     before = path.read_bytes()
     template = mcstastox.create_template(path)
-    template.add_group("/new")
+    template.add_group("/new", nx_class=None)
     template.move("/old", "/new/moved", repair_links=True)
     selection = (slice(1, 6, 2), slice(0, 3, 2))
     template["/new/moved/data"].set_value(np.int32(-3), selection=selection)
