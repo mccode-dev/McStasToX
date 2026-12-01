@@ -14,7 +14,7 @@ The easiest way to match it is to start from a file the software already reads:
 the **template file**. This can be a measured data file or an empty skeleton
 file from the facility.
 
-`mx.create_recipe(template_path)` gives you a recipe that contains the template
+{func}`mx.create_recipe(template_path) <mcstastox.create_recipe>` gives you a recipe that contains the template
 file's complete structure, metadata and data. You then adapt it in two ways:
 
 - **edit it directly**: change metadata, remove old data and add new groups or
@@ -33,7 +33,7 @@ Everything you don't change is copied from the template file into the output.
 Creating and editing the recipe doesn't modify the template file, and very
 little of it is read until you inspect or write the recipe.
 
-Without a template file, start from `mx.create_empty_recipe()` and build every
+Without a template file, start from {func}`mx.create_empty_recipe() <mcstastox.create_empty_recipe>` and build every
 group yourself, as in the [quick start](quickstart.md).
 
 ## Get an overview of the template file
@@ -43,7 +43,7 @@ file. Old event data is the usual example, and it can be large. Before mapping
 McStas data in, find out what the template file contains and decide what to
 keep.
 
-`recipe.retained_datasets()` lists every dataset that will be copied unchanged,
+{meth}`recipe.retained_datasets() <mcstastox.NexusRecipe.retained_datasets>` lists every dataset that will be copied unchanged,
 with its size. Use `min_bytes` to show only the large ones:
 
 ```python
@@ -61,13 +61,13 @@ del recipe["/entry/old_events"]
 The same object can appear under several paths. NeXus files use hard links for
 this: McStas, for example, puts each detector's event group under both
 `/entry1/instrument/...` and `/entry1/data/...`. Removing one path keeps the
-data reachable through the others. List them with `aliases`:
+data reachable through the others. List them with {meth}`aliases <mcstastox.NexusRecipe.aliases>`:
 
 ```python
 print(recipe.aliases("/entry1/data/detector_events"))
 ```
 
-`recipe.summary()` prints the whole recipe: each node, where its content comes
+{meth}`recipe.summary() <mcstastox.NexusRecipe.summary>` prints the whole recipe: each node, where its content comes
 from, and your edits.
 
 ## Edit metadata
@@ -75,8 +75,8 @@ from, and your edits.
 Metadata such as the title, sample name or start time usually has to describe
 the simulation instead of the template's measurement.
 
-`recipe[path]` returns the group or dataset at `path`. Set dataset values with
-`set_value` and attributes with `attrs`:
+`recipe[path]` returns the group or dataset at `path` as a {class}`NodeProxy <mcstastox.NodeProxy>`. Set dataset values with
+{meth}`set_value <mcstastox.NodeProxy.set_value>` and attributes with {class}`attrs <mcstastox.AttributeProxy>`:
 
 ```python
 recipe["/entry/title"].set_value("Simulated run")
@@ -84,7 +84,7 @@ recipe["/entry/sample/name"].set_value("Vanadium (simulated)")
 recipe["/entry/instrument"].attrs["comment"] = "Written from McStas"
 ```
 
-Add groups and datasets with `add_group` and `add_dataset`. Groups need an
+Add groups and datasets with {meth}`add_group <mcstastox.NexusRecipe.add_group>` and {meth}`add_dataset <mcstastox.NexusRecipe.add_dataset>`. Groups need an
 explicit NeXus class, or `nx_class=None` for a plain HDF5 group:
 
 ```python
@@ -123,7 +123,7 @@ written to an integer dataset, is an error instead of being silently changed.
 ## Read McStas events
 
 McStas writes detector events as weighted rays: each event has variables such
-as the pixel `id`, the time `t` and a weight `p`. `mx.event_source` describes
+as the pixel `id`, the time `t` and a weight `p`. {func}`mx.event_source <mcstastox.event_source>` describes
 which events to read. It doesn't open any file:
 
 ```python
@@ -136,14 +136,14 @@ events = mx.event_source(component_name="detector", variables=("id", "t"))
 - `variables` are the McStas variable names, used exactly as McStas stores them.
 
 `events["id"]` and `events["t"]` are **columns**. Bind a column to an output
-dataset with `copy_from`:
+dataset with {meth}`copy_from <mcstastox.NodeProxy.copy_from>`:
 
 ```python
 recipe["/entry/events/event_id"].copy_from(events["id"])
 ```
 
 The McStas file is given when writing:
-`mx.write_nexus(recipe, "simulated.nxs", source="mccode.h5")`.
+{func}`mx.write_nexus(recipe, "simulated.nxs", source="mccode.h5") <mcstastox.write_nexus>`.
 
 ## The event pipeline
 
@@ -210,25 +210,25 @@ The pipeline only runs if at least one dataset or attribute uses it.
 
 The stages run in this order, one batch of events at a time:
 
-- **Filter zeros**: `event_source(..., filter_zeros=True)` drops events whose
+- **Filter zeros**: {func}`event_source(..., filter_zeros=True) <mcstastox.event_source>` drops events whose
   weight is zero.
-- **Preprocess**: `events.preprocess(callback, schema=...)` runs your function
+- **Preprocess**: {meth}`events.preprocess(callback, schema=...) <mcstastox.EventSource.preprocess>` runs your function
   on each batch. It can drop events or compute new columns, such as pixel IDs
   from positions. See [Preprocess events before sampling](#preprocess-events-before-sampling).
-- **Sample**: `events.sample(mx.SamplingSettings(...))` draws unit-weight events
+- **Sample**: {meth}`events.sample(mx.SamplingSettings(...)) <mcstastox.EventSource.sample>` draws unit-weight events
   in proportion to their weights. See [Sample events](#sample-events).
-- **Split into outputs**: every `copy_from(events[name])` takes one column of
+- **Split into outputs**: every {meth}`copy_from(events[name]) <mcstastox.NodeProxy.copy_from>` takes one column of
   the same stream. All outputs of one source receive the same events in the same
   order, so row *i* describes the same neutron in every dataset.
 - **Transform**: each output can convert its own column independently, for
-  example `events["t"].convert_units("s", "us")` for one dataset and
-  `events["id"].map_values(...)` for another. A multi-column
-  `events.transform(...)` can feed several outputs and is computed once per
+  example {meth}`events["t"].convert_units("s", "us") <mcstastox.EventColumn.convert_units>` for one dataset and
+  {meth}`events["id"].map_values(...) <mcstastox.EventColumn.map_values>` for another. A multi-column
+  {meth}`events.transform(...) <mcstastox.EventSource.transform>` can feed several outputs and is computed once per
   batch. Transforms keep every event and its order. See
   [Compute columns after sampling](#compute-columns-after-sampling).
 - **Statistics**: when the source is sampled, the effective duration of the
   sample and its total weight can be written into the file with
-  `set_from_result`. They belong to the source, not to one output, so every
+  {meth}`set_from_result <mcstastox.NodeProxy.set_from_result>`. They belong to the source, not to one output, so every
   output of the source shares them.
 
 Creating the pipeline doesn't read any events. The pipeline only runs during
@@ -278,11 +278,11 @@ report = mx.write_nexus(recipe, "simulated.nxs", source="simulation/mccode.h5")
 
 Line by line:
 
-- `event_source(...).sample(...)` reads `id` and `t` from the `detector`
+- {func}`event_source(...) <mcstastox.event_source>`{meth}`.sample(...) <mcstastox.EventSource.sample>` reads `id` and `t` from the `detector`
   component and samples 100 000 unit-weight events. The weight `p` is read
   automatically for sampling.
 - `event_id` receives the McStas pixel IDs. If the instrument numbers its
-  pixels differently, renumber them with `map_values`; see
+  pixels differently, renumber them with {meth}`map_values <mcstastox.EventColumn.map_values>`; see
   [Compute columns after sampling](#compute-columns-after-sampling).
 - `event_time_offset` receives `t`, converted from seconds (McStas) to
   microseconds. The `units="us"` label matches the converted values.
@@ -301,6 +301,9 @@ A McStas event is a weighted ray, while a measured event is one neutron.
 Sampling converts the first into the second: it draws `n_samples` events, each
 with probability proportional to its weight, and gives every drawn event weight
 one. An event can be drawn more than once.
+
+Sample an event source by calling its {meth}`.sample() <mcstastox.EventSource.sample>` method with
+{class}`SamplingSettings <mcstastox.SamplingSettings>`. This returns a new, sampled source:
 
 ```python
 events = mx.event_source(component_name="detector", variables=("id", "t"))
@@ -348,7 +351,7 @@ breaks it without an error.
 :::
 
 Separate samples are only useful when the outputs should be independent, for
-example two output files with different sample sizes. `validate()` warns when
+example two output files with different sample sizes. {meth}`validate() <mcstastox.NexusRecipe.validate>` warns when
 datasets in the same group come from different sampled objects.
 
 ### Effective duration
@@ -356,7 +359,7 @@ datasets in the same group come from different sampled objects.
 If the McStas weights are count rates (neutrons per second), the sample
 corresponds to a measurement of
 `effective_duration = n_samples / sum(weights)` seconds. Write it with
-`set_from_result(events, "effective_duration")`. Other statistics are listed in
+{meth}`set_from_result(events, "effective_duration") <mcstastox.NodeProxy.set_from_result>`. Other statistics are listed in
 {class}`mcstastox.SourceResult`. When no event has a positive weight there is no
 duration, and writing fails unless you pass a function that supplies a
 fallback:
@@ -376,7 +379,7 @@ records absorption positions but no pixel IDs. Each event must be assigned to a
 pixel, and events outside the active volume dropped. Doing this before sampling
 means the sample is drawn only from events the detector would record.
 
-`preprocess` runs your function on each batch of events:
+{meth}`preprocess <mcstastox.EventSource.preprocess>` runs your function on each batch of events:
 
 ```python
 def assign_pixels(columns):
@@ -433,14 +436,14 @@ pixel = events["id"].map_values({0: 1001, 1: 1002, 2: 1010}, dtype="int64")
 shifted = events["t"].offset(-0.001).scale(1e6, dtype="float64")
 ```
 
-- `convert_units(from_unit, to_unit)` converts between `s`, `ms`, `us`, `ns`,
+- {meth}`convert_units(from_unit, to_unit) <mcstastox.EventColumn.convert_units>` converts between `s`, `ms`, `us`, `ns`,
   `ps` or between `m`, `cm`, `mm`, `um`, `nm`, `angstrom`.
-- `map_values(mapping)` renumbers values. An ID missing from `mapping` is an
+- {meth}`map_values(mapping) <mcstastox.EventColumn.map_values>` renumbers values. An ID missing from `mapping` is an
   error, unless `missing="keep"`.
-- `scale(factor)` and `offset(value)` multiply and add.
-- `map(function, dtype=...)` applies your own function to one column.
+- {meth}`scale(factor) <mcstastox.EventColumn.scale>` and {meth}`offset(value) <mcstastox.EventColumn.offset>` multiply and add.
+- {meth}`map(function, dtype=...) <mcstastox.EventColumn.map>` applies your own function to one column.
 
-For a calculation that needs several columns, use `transform`. The function
+For a calculation that needs several columns, use {meth}`transform <mcstastox.EventSource.transform>`. The function
 gets the columns named in `inputs` and returns the columns in `schema`:
 
 ```python
@@ -473,7 +476,7 @@ recipe.add_dataset("/entry/event_table", dtype="float64").copy_from(
 Besides events, you may want instrument parameters, the simulation name, or
 other datasets from the McStas file.
 
-To copy a dataset as it is, give its absolute path to `copy_from`. Large
+To copy a dataset as it is, give its absolute path to {meth}`copy_from <mcstastox.NodeProxy.copy_from>`. Large
 datasets are copied in batches:
 
 ```python
@@ -482,13 +485,13 @@ recipe.add_dataset("/entry/simulation/wavelength").copy_from(
 )
 ```
 
-To compute a small value, use `set_from` with a function. While writing, the
-function is called with a **`SourceContext`**: an object for reading the McStas
+To compute a small value, use {meth}`set_from <mcstastox.NodeProxy.set_from>` with a function. While writing, the
+function is called with a {class}`SourceContext <mcstastox.SourceContext>`: an object for reading the McStas
 file. Its main methods are:
 
-- `source.read(path)`: read a dataset by absolute path, for example
+- {meth}`source.read(path) <mcstastox.SourceContext.read>`: read a dataset by absolute path, for example
   `"/entry1/simulation/Param/wavelength"`;
-- `source.read_text(path)`: read a text dataset as Python strings;
+- {meth}`source.read_text(path) <mcstastox.SourceContext.read_text>`: read a text dataset as Python strings;
 - `source.entry.read(name)`: read relative to the selected entry, such as
   `/entry1`.
 
@@ -512,7 +515,7 @@ McStas scans write one entry per scan point. Choose one with
 
 ## Check and write the file
 
-Before writing, check the recipe. Pass the McStas file to also check
+Before writing, check the recipe with {meth}`validate <mcstastox.NexusRecipe.validate>`. Pass the McStas file to also check
 everything the recipe reads from it:
 
 ```python
@@ -522,7 +525,7 @@ for diagnostic in report.diagnostics:
 report.raise_if_errors()
 ```
 
-With `source`, `validate` checks that the McStas components, variables and
+With `source`, {meth}`validate <mcstastox.NexusRecipe.validate>` checks that the McStas components, variables and
 datasets you use exist, that preprocessing schemas fit, and that values can be
 cast to their output dtypes. It reads only metadata, so it is quick even for
 large files, and no events are read or sampled. Without `source`, only the
@@ -534,7 +537,7 @@ starts writing. The same recipe can be checked against several McStas files.
 - **Info** notes explain expected consequences of an edit, for example that a
   change to a hard-linked group appears under all of its paths.
 
-Then write:
+Then write the file with {func}`write_nexus <mcstastox.write_nexus>`:
 
 ```python
 report = mx.write_nexus(recipe, "simulated.nxs", source="simulation/mccode.h5")
@@ -556,14 +559,14 @@ written to each event dataset, and all diagnostics.
 
 Template files and McStas files sometimes need to be reorganized: a group
 renamed, or data moved to where the target software looks for it.
-`recipe.move` relocates a node. With `repair_links=True` it also updates soft
+{meth}`recipe.move <mcstastox.NexusRecipe.move>` relocates a node. With `repair_links=True` it also updates soft
 links and NeXus `target` attributes that pointed to the old path:
 
 ```python
 recipe.move("/entry/data", "/entry/detector_1", repair_links=True)
 ```
 
-Use `recipe.create_link(path, target)` to make an extra path to an existing
+Use {meth}`recipe.create_link(path, target) <mcstastox.NexusRecipe.create_link>` to make an extra path to an existing
 object.
 
 ## Before using the file
