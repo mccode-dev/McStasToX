@@ -16,7 +16,7 @@ from collections.abc import Iterator, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import h5py
 import numpy as np
@@ -50,59 +50,105 @@ class NodePlan:
     link: h5py.SoftLink | h5py.ExternalLink | None = None
 
 
+Severity = Literal["error", "warning", "info"]
+
+
 @dataclass(frozen=True)
 class Diagnostic:
-    severity: str
+    """One finding from recipe validation or writing.
+
+    Attributes
+    ----------
+    severity:
+        ``"error"`` blocks writing. ``"warning"`` points at something that is
+        probably wrong and should be checked. ``"info"`` describes an expected
+        consequence of an edit, such as a change shared by hard-link aliases.
+    path:
+        Output path the finding refers to; ``path@name`` for an attribute.
+    message:
+        Human-readable explanation.
+    """
+
+    severity: Severity
     path: str
     message: str
 
 
 @dataclass(frozen=True)
 class ValidationReport:
+    """Result of :meth:`NexusRecipe.validate`.
+
+    Attributes
+    ----------
+    diagnostics:
+        All findings, in the order they were found.
+    """
+
     diagnostics: tuple[Diagnostic, ...] = ()
 
     @property
     def errors(self) -> tuple[Diagnostic, ...]:
+        """Findings that block writing."""
         return tuple(d for d in self.diagnostics if d.severity == "error")
 
     @property
     def warnings(self) -> tuple[Diagnostic, ...]:
+        """Findings that are probably mistakes and should be checked."""
         return tuple(d for d in self.diagnostics if d.severity == "warning")
 
+    @property
+    def info(self) -> tuple[Diagnostic, ...]:
+        """Notes about expected consequences of edits."""
+        return tuple(d for d in self.diagnostics if d.severity == "info")
+
     def raise_if_errors(self) -> None:
+        """Raise :class:`ValueError` listing every error, if there are any."""
         if self.errors:
             raise ValueError(
-                "Invalid NeXus template:\n"
+                "Invalid NeXus recipe:\n"
                 + "\n".join(f"{d.path}: {d.message}" for d in self.errors)
             )
 
 
 @dataclass(frozen=True)
 class RetainedDataset:
-    """One inherited object; aliases exclude its primary output ``path``.
+    """A template-file dataset that will be copied unchanged.
 
-    Byte counts describe the *original* dataset, even for partial updates.
-    Allocated storage is not an estimate of the resulting output file size.
+    Returned by :meth:`NexusRecipe.retained_datasets`.
+
+    Attributes
+    ----------
+    path:
+        Output path of the dataset.
+    aliases:
+        Other output paths that are hard links to the same dataset.
+    origin_file, origin_path:
+        Where the data is read from.
+    shape, dtype:
+        Shape and dtype in the template file.
+    logical_bytes:
+        Size of the values in bytes; ``None`` if it cannot be determined.
+    storage_bytes:
+        Bytes allocated in the template file, after compression; not
+        a prediction of the output size.
+    partial:
+        ``True`` if part of the dataset has been replaced by selection
+        updates. Sizes still describe the original dataset.
+    unknown_reason:
+        Why ``logical_bytes`` is unknown, for example variable-length
+        strings.
     """
 
     path: str
     aliases: tuple[str, ...]
-    base_file: Path
-    base_path: str
+    origin_file: Path
+    origin_path: str
     shape: tuple[int, ...] | None
     dtype: np.dtype
     logical_bytes: int | None
     storage_bytes: int | None
     partial: bool
     unknown_reason: str | None = None
-
-    @property
-    def origin_file(self) -> Path:
-        return self.base_file
-
-    @property
-    def origin_path(self) -> str:
-        return self.base_path
 
 
 @dataclass(eq=False)
@@ -354,7 +400,12 @@ def _brief(value: Any, limit: int = 150, _depth: int = 0) -> str:
 
 
 class AttributeProxy:
-    """An attribute instruction, not a live h5py attribute handle."""
+    """One attribute of a node in a :class:`NexusRecipe`.
+
+    Returned by ``node.attrs[name]``. Attributes can be literals,
+    computed from the McStas file, or set from an event-source
+    statistic.
+    """
 
     def __init__(self, node: NodeProxy, name: str):
         self.node = node
@@ -366,9 +417,7 @@ class AttributeProxy:
 
     def _set(self, binding: Binding) -> AttributeProxy:
         node = self.node._node
-        self.node._template._edit(
-            node, self.node.path, f"attribute:{self.name}", binding
-        )
+        self.node._recipe._edit(node, self.node.path, f"attribute:{self.name}", binding)
         node.issues.pop(f"attribute:{self.name}", None)
         node.attributes[self.name] = binding
         return self
@@ -376,6 +425,22 @@ class AttributeProxy:
     def set_value(
         self, value: Any, *, description: str | None = None
     ) -> AttributeProxy:
+        """Set the attribute to a literal value.
+
+        ``node.attrs[name] = value`` is a shorthand for this method.
+
+        Parameters
+        ----------
+        value:
+            A scalar, string, list or NumPy array.
+        description:
+            Free text shown by :meth:`NexusRecipe.summary`.
+
+        Returns
+        -------
+        :
+            This attribute proxy.
+        """
         if isinstance(value, (h5py.Dataset, h5py.Group)):
             raise TypeError(
                 "live HDF5 objects are not literals; use copy_from with a path"
@@ -385,6 +450,20 @@ class AttributeProxy:
     def set_from(
         self, callback: Any, *, description: str | None = None
     ) -> AttributeProxy:
+        """Compute the attribute from the McStas file while writing.
+
+        Parameters
+        ----------
+        callback:
+            Called as ``callback(source)`` with a :class:`SourceContext`.
+        description:
+            Free text shown by :meth:`NexusRecipe.summary`.
+
+        Returns
+        -------
+        :
+            This attribute proxy.
+        """
         if not callable(callback):
             raise TypeError("set_from requires a callable(source_context)")
         return self._set(Binding("callback", callback, options=_options(description)))
@@ -392,6 +471,15 @@ class AttributeProxy:
     def set_from_result(
         self, source: Any, selector: Any, *, description: str | None = None
     ) -> AttributeProxy:
+        """Set the attribute from an event-source statistic.
+
+        See :meth:`NodeProxy.set_from_result` for ``source`` and ``selector``.
+
+        Returns
+        -------
+        :
+            This attribute proxy.
+        """
         _result_selector(selector)
         return self._set(
             Binding("result", (source, selector), options=_options(description))
@@ -418,7 +506,7 @@ class AttributeMap(MutableMapping[str, AttributeProxy]):
         node = self.node._node
         if name not in node.attributes:
             raise KeyError(name)
-        self.node._template._edit(node, self.node.path, f"attribute:{name}", None)
+        self.node._recipe._edit(node, self.node.path, f"attribute:{name}", None)
         node.issues.pop(f"attribute:{name}", None)
         del node.attributes[name]
 
@@ -446,15 +534,26 @@ def _result_selector(selector: Any) -> None:
 
 
 class NodeProxy:
-    """A path-based group/dataset proxy. Fluent editing methods return self."""
+    """A group or dataset in a :class:`NexusRecipe`.
 
-    def __init__(self, template: NexusTemplate, path: str):
-        self._template = template
+    Returned by ``recipe[path]``, :meth:`NexusRecipe.add_group` and
+    :meth:`NexusRecipe.add_dataset`. Methods record instructions; they
+    do not touch any file. Binding methods return the proxy so calls can
+    be chained.
+
+    - ``node[name]`` returns a child; ``del node[name]`` removes it.
+    - ``node.attrs[name] = value`` sets an attribute; ``node.attrs[name]``
+      returns an :class:`AttributeProxy` for other bindings.
+    - ``node.aliases`` lists other hard-link paths to the same object.
+    """
+
+    def __init__(self, recipe: NexusRecipe, path: str):
+        self._recipe = recipe
         self.path = path
 
     @property
     def _node(self) -> _Node:
-        return self._template._lookup(self.path)
+        return self._recipe._lookup(self.path)
 
     @property
     def kind(self) -> str:
@@ -469,6 +568,11 @@ class NodeProxy:
         return AttributeMap(self)
 
     @property
+    def aliases(self) -> tuple[str, ...]:
+        """Other paths that are hard links to this node; see `NexusRecipe.aliases`."""
+        return self._recipe.aliases(self.path)
+
+    @property
     def creation(self) -> dict[str, Any]:
         return dict(self._node.creation)
 
@@ -476,20 +580,69 @@ class NodeProxy:
         return _path(path if path.startswith("/") else posixpath.join(self.path, path))
 
     def __getitem__(self, path: str) -> NodeProxy:
-        return self._template[self._child_path(path)]
+        return self._recipe[self._child_path(path)]
 
     def __delitem__(self, path: str) -> None:
-        del self._template[self._child_path(path)]
+        del self._recipe[self._child_path(path)]
 
     def add_group(self, path: str, *, nx_class: str | None) -> NodeProxy:
-        return self._template.add_group(self._child_path(path), nx_class=nx_class)
+        """Add a child group; see :meth:`NexusRecipe.add_group`.
+
+        Parameters
+        ----------
+        path:
+            Name relative to this group, or an absolute path.
+        nx_class:
+            NeXus class such as ``"NXentry"``, or ``None`` for a plain group.
+
+        Returns
+        -------
+        :
+            The new group.
+        """
+        return self._recipe.add_group(self._child_path(path), nx_class=nx_class)
 
     def add_dataset(
-        self, path: str, *, units: str | None = None, **kwargs: Any
+        self,
+        path: str,
+        value: Any = None,
+        *,
+        units: str | None = None,
+        **creation: Any,
     ) -> NodeProxy:
-        return self._template.add_dataset(self._child_path(path), units=units, **kwargs)
+        """Add a child dataset; see :meth:`NexusRecipe.add_dataset`.
+
+        Parameters
+        ----------
+        path:
+            Name relative to this group, or an absolute path.
+        value:
+            Optional literal value.
+        units:
+            Optional ``units`` attribute. It labels the values; it does not
+            convert them.
+        **creation:
+            Dataset creation options such as ``dtype`` or ``chunks``.
+
+        Returns
+        -------
+        :
+            The new dataset.
+        """
+        return self._recipe.add_dataset(
+            self._child_path(path), value, units=units, **creation
+        )
 
     def describe(self, description: str) -> NodeProxy:
+        """Attach a free-text description shown by :meth:`NexusRecipe.summary`.
+
+        The description is not written to the output file.
+
+        Returns
+        -------
+        :
+            This node, so calls can be chained.
+        """
         _options(description)
         self._node.description = description
         return self
@@ -498,12 +651,20 @@ class NodeProxy:
         node = self._node
         if node.kind != "dataset":
             raise TypeError(f"{self.path} is not a dataset")
-        spec = self._template._creation(creation)
+        spec = self._recipe._creation(creation)
         if binding.kind == "literal":
             shape, dtype = _literal_spec(binding.value)
             if binding.selection is None:
                 spec.setdefault("shape", shape)
-                if "dtype" not in spec and "dtype" in node.creation:
+                if (
+                    "dtype" not in spec
+                    and "dtype" in node.explicit_creation
+                    and h5py.check_string_dtype(node.creation["dtype"]) is None
+                ):
+                    # A declared numeric dtype is the output type; values are
+                    # cast to it with range checks. Declared text may widen.
+                    dtype = node.creation["dtype"]
+                elif "dtype" not in spec and "dtype" in node.creation:
                     inherited = h5py.check_string_dtype(node.creation["dtype"])
                     literal = h5py.check_string_dtype(dtype)
                     if (
@@ -542,7 +703,7 @@ class NodeProxy:
                 and dtype is not None
             ):
                 try:
-                    self._template._validate_literal(
+                    self._recipe._validate_literal(
                         node.creation["fillvalue"], (), dtype, False, False
                     )
                 except (TypeError, ValueError, OverflowError):
@@ -552,10 +713,10 @@ class NodeProxy:
                         "after whole dtype replacement"
                     )
         for name, value in spec.items():
-            self._template._edit(node, self.path, f"creation:{name}", value)
+            self._recipe._edit(node, self.path, f"creation:{name}", value)
         node.creation.update(spec)
         node.explicit_creation.update(creation)
-        self._template._edit(node, self.path, "binding", binding)
+        self._recipe._edit(node, self.path, "binding", binding)
         if binding.selection is None:
             node.bindings.clear()
         node.bindings.append(binding)
@@ -569,6 +730,38 @@ class NodeProxy:
         description: str | None = None,
         **creation: Any,
     ) -> NodeProxy:
+        """Write a literal value into this dataset.
+
+        Parameters
+        ----------
+        value:
+            A scalar, string, list or NumPy array.
+        selection:
+            Destination region to update, using NumPy/h5py indexing such as
+            ``0``, ``slice(0, 10)`` or ``(0, slice(None))``. ``None`` (default)
+            replaces the whole dataset, including its shape. Selection updates
+            keep the rest of the dataset and are applied in the order recorded.
+        description:
+            Free text shown by :meth:`NexusRecipe.summary` and in error messages.
+        **creation:
+            Dataset creation options applied with this binding: ``dtype``,
+            ``shape``, ``maxshape``, ``chunks``, ``compression``,
+            ``compression_opts``, ``shuffle``, ``fletcher32``, ``scaleoffset``,
+            ``fillvalue``, ``track_times`` or ``track_order``. A ``dtype`` here
+            overrides the dataset's declared dtype.
+
+        Returns
+        -------
+        :
+            This node, so calls can be chained.
+
+        Examples
+        --------
+        >>> recipe = create_empty_recipe()
+        >>> title = recipe.add_dataset("/title")
+        >>> title.set_value("Simulated run")
+        NodeProxy('/title')
+        """
         return self._bind(
             Binding("literal", value, selection, _options(description)), creation
         )
@@ -581,6 +774,42 @@ class NodeProxy:
         description: str | None = None,
         **creation: Any,
     ) -> NodeProxy:
+        """Compute this dataset's value from the McStas file while writing.
+
+        Use this for small values: the callback result is held in memory.
+        For large datasets use :meth:`copy_from`, which streams.
+
+        Parameters
+        ----------
+        callback:
+            Called once during writing as ``callback(source)``, where
+            ``source`` is a :class:`SourceContext` for the McStas file.
+            It returns a scalar, string or array.
+        selection:
+            Destination region to update, using NumPy/h5py indexing such as
+            ``0``, ``slice(0, 10)`` or ``(0, slice(None))``. ``None`` (default)
+            replaces the whole dataset, including its shape. Selection updates
+            keep the rest of the dataset and are applied in the order recorded.
+        description:
+            Free text shown by :meth:`NexusRecipe.summary` and in error messages.
+        **creation:
+            Dataset creation options applied with this binding: ``dtype``,
+            ``shape``, ``maxshape``, ``chunks``, ``compression``,
+            ``compression_opts``, ``shuffle``, ``fletcher32``, ``scaleoffset``,
+            ``fillvalue``, ``track_times`` or ``track_order``. A ``dtype`` here
+            overrides the dataset's declared dtype.
+
+        Returns
+        -------
+        :
+            This node, so calls can be chained.
+
+        Examples
+        --------
+        Copy part of a source dataset::
+
+            node.set_from(lambda source: source.read("/entry1/x", selection=0))
+        """
         if not callable(callback):
             raise TypeError("set_from requires a callable(source_context)")
         return self._bind(
@@ -598,6 +827,55 @@ class NodeProxy:
         description: str | None = None,
         **creation: Any,
     ) -> NodeProxy:
+        """Stream data from the McStas file into this dataset while writing.
+
+        Parameters
+        ----------
+        source:
+            What to copy:
+
+            - an absolute path of a dataset in the McStas file, copied in
+              bounded batches;
+            - an :class:`EventColumn` such as ``events["id"]``, written as a
+              one-dimensional array;
+            - an :class:`EventSource` or :class:`EventTransform`, written as
+              a two-dimensional table whose columns are named by ``columns``.
+
+            Event data always replaces the whole dataset.
+        selection:
+            Destination region to update, using NumPy/h5py indexing such as
+            ``0``, ``slice(0, 10)`` or ``(0, slice(None))``. ``None`` (default)
+            replaces the whole dataset, including its shape. Selection updates
+            keep the rest of the dataset and are applied in the order recorded.
+            For a path source, the whole source dataset must fit the
+            selected region. Event sources do not accept a selection.
+        read_chunk_size, write_chunk_size:
+            Batch sizes for this copy, overriding the values given to
+            :func:`write_nexus`. Elements for path copies, rows for events.
+        columns:
+            Ordered column names for a table copy. Required for an
+            :class:`EventSource` or :class:`EventTransform`.
+        description:
+            Free text shown by :meth:`NexusRecipe.summary` and in error messages.
+        **creation:
+            Dataset creation options applied with this binding: ``dtype``,
+            ``shape``, ``maxshape``, ``chunks``, ``compression``,
+            ``compression_opts``, ``shuffle``, ``fletcher32``, ``scaleoffset``,
+            ``fillvalue``, ``track_times`` or ``track_order``. A ``dtype`` here
+            overrides the dataset's declared dtype.
+
+        Returns
+        -------
+        :
+            This node, so calls can be chained.
+
+        Examples
+        --------
+        >>> events = event_source(component_name="detector", variables=("id", "t"))
+        >>> recipe = create_empty_recipe()
+        >>> recipe.add_dataset("/event_id", dtype="int32").copy_from(events["id"])
+        NodeProxy('/event_id')
+        """
         if isinstance(source, str):
             source = _path(source)
         elif source is None or isinstance(source, (h5py.Dataset, h5py.Group, Iterator)):
@@ -636,6 +914,41 @@ class NodeProxy:
         description: str | None = None,
         **creation: Any,
     ) -> NodeProxy:
+        """Write a statistic of an event-source execution, such as its duration.
+
+        The value is resolved after the events of ``source`` have been
+        processed, so it describes exactly the events written.
+
+        Parameters
+        ----------
+        source:
+            The :class:`EventSource`, or any :class:`EventTransform` or
+            :class:`EventColumn` derived from it.
+        selector:
+            A :class:`SourceResult` field name, for example
+            ``"effective_duration"`` or ``"n_written"``, or a callable that
+            receives the :class:`SourceResult` and returns the value. A field
+            that is ``None`` (for example the duration of an unsampled
+            source) is an error; use a callable to supply a fallback.
+        selection:
+            Destination region to update, using NumPy/h5py indexing such as
+            ``0``, ``slice(0, 10)`` or ``(0, slice(None))``. ``None`` (default)
+            replaces the whole dataset, including its shape. Selection updates
+            keep the rest of the dataset and are applied in the order recorded.
+        description:
+            Free text shown by :meth:`NexusRecipe.summary` and in error messages.
+        **creation:
+            Dataset creation options applied with this binding: ``dtype``,
+            ``shape``, ``maxshape``, ``chunks``, ``compression``,
+            ``compression_opts``, ``shuffle``, ``fletcher32``, ``scaleoffset``,
+            ``fillvalue``, ``track_times`` or ``track_order``. A ``dtype`` here
+            overrides the dataset's declared dtype.
+
+        Returns
+        -------
+        :
+            This node, so calls can be chained.
+        """
         _result_selector(selector)
         return self._bind(
             Binding("result", (source, selector), selection, _options(description)),
@@ -646,20 +959,31 @@ class NodeProxy:
         return f"NodeProxy({self.path!r})"
 
 
-_UNSET = object()
+class NexusRecipe:
+    """Instructions for writing a NeXus file.
 
+    A recipe holds the layout of the output file and, for each dataset
+    and attribute, where its value comes from: a literal, the McStas
+    file, or an event-source statistic. Nothing is written until
+    :func:`write_nexus`.
 
-class NexusTemplate:
-    """A lazy, reusable instruction graph, optionally backed by a base file.
+    Create one with :func:`create_recipe` (start from a template file)
+    or :func:`create_empty_recipe` (start from nothing).
 
-    The base file must remain unchanged after the first metadata inspection.
-    No handles or live h5py objects are kept in this graph. Hard-link aliases
-    deliberately remain shared, including after whole dataset replacement.
+    - ``recipe[path]`` returns a :class:`NodeProxy` for a group or dataset.
+    - ``del recipe[path]`` removes a node from the output.
+    - ``path in recipe`` checks that a node exists.
+    - ``recipe.attrs`` edits the root attributes.
+
+    A recipe can be written many times; each write reads the inputs
+    again and samples events afresh.
     """
 
-    def __init__(self, base_path: str | Path | None = None):
-        self.base_path = (
-            Path(base_path).expanduser().absolute() if base_path is not None else None
+    def __init__(self, template_path: str | Path | None = None):
+        self.template_path = (
+            Path(template_path).expanduser().absolute()
+            if template_path is not None
+            else None
         )
         self._objects: dict[Any, _Node] = {}
         self._next_key = 0
@@ -668,7 +992,7 @@ class NexusTemplate:
         self._removals: list[str] = []
         self._moves: list[tuple[str, str]] = []
         self._repairs: list[tuple[str, str]] = []
-        if self.base_path is None:
+        if self.template_path is None:
             self._root = self._new_node("group")
             self.attrs["NX_class"] = "NXroot"
 
@@ -681,7 +1005,7 @@ class NexusTemplate:
         return node
 
     def _load(self, path: str) -> _Node:
-        with h5py.File(self.base_path, "r") as file:
+        with h5py.File(self.template_path, "r") as file:
             link = file.get(path, getlink=True) if path != "/" else None
             if isinstance(link, (h5py.SoftLink, h5py.ExternalLink)):
                 return self._new_node(
@@ -768,7 +1092,7 @@ class NexusTemplate:
         if node.kind != "group":
             raise TypeError("parent is not a group (links are not followed implicitly)")
         if node.children is None:
-            with h5py.File(self.base_path, "r") as file:
+            with h5py.File(self.template_path, "r") as file:
                 group = file[node.base_path]
                 # These remain original base paths even after a parent is moved.
                 node.children = {
@@ -810,6 +1134,41 @@ class NexusTemplate:
             return False
         return True
 
+    def aliases(self, path: str) -> tuple[str, ...]:
+        """Return the other paths that are hard links to the same object.
+
+        McStas files, for example, link each detector's event group under both
+        ``/entry1/instrument/...`` and ``/entry1/data/...``. An edit through
+        any of these paths changes all of them.
+
+        Parameters
+        ----------
+        path:
+            Absolute path of a group or dataset in the recipe.
+
+        Returns
+        -------
+        :
+            Other absolute paths to the same object, in tree order. Empty when
+            the object has a single path. Soft and external links are not
+            hard-link aliases and are not included.
+
+        Raises
+        ------
+        KeyError
+            If no node exists at ``path``.
+        """
+        path = _path(path)
+        snapshot = self._snapshot()
+        if path not in snapshot:
+            raise KeyError(path)
+        key = snapshot[path].object_key
+        return tuple(
+            other
+            for other, plan in snapshot.items()
+            if other != path and plan.object_key == key
+        )
+
     def _parent(self, path: str) -> tuple[_Node, str]:
         if path == "/":
             raise ValueError("the root cannot be added, deleted, or moved")
@@ -828,7 +1187,34 @@ class NexusTemplate:
         return NodeProxy(self, path)
 
     def add_group(self, path: str, *, nx_class: str | None) -> NodeProxy:
-        """Add a group, optionally setting its NX_class attribute."""
+        """Add a group to the output layout.
+
+        Parameters
+        ----------
+        path:
+            Absolute path of the new group. Its parent must already exist.
+        nx_class:
+            Value of the group's ``NX_class`` attribute, for example
+            ``"NXentry"`` or ``"NXevent_data"``. Pass ``None`` for a plain
+            HDF5 group without a NeXus class. Required, so that a missing
+            class is always a deliberate choice.
+
+        Returns
+        -------
+        :
+            The new group, for adding children or attributes.
+
+        Raises
+        ------
+        ValueError
+            If a node already exists at ``path``.
+
+        Examples
+        --------
+        >>> recipe = create_empty_recipe()
+        >>> entry = recipe.add_group("/entry", nx_class="NXentry")
+        >>> events = entry.add_group("events", nx_class="NXevent_data")
+        """
         if nx_class is not None and not isinstance(nx_class, str):
             raise TypeError("nx_class must be a string or None")
         path = _path(path)
@@ -863,11 +1249,53 @@ class NexusTemplate:
     def add_dataset(
         self,
         path: str,
-        value: Any = _UNSET,
+        value: Any = None,
         *,
         units: str | None = None,
         **creation: Any,
     ) -> NodeProxy:
+        """Add a dataset to the output layout.
+
+        Give a literal ``value`` now, or bind one later with
+        :meth:`NodeProxy.set_value`, :meth:`NodeProxy.copy_from`,
+        :meth:`NodeProxy.set_from` or :meth:`NodeProxy.set_from_result`.
+        There is no need to give a ``shape``: a whole-dataset binding
+        determines it.
+
+        Parameters
+        ----------
+        path:
+            Absolute path of the new dataset. Its parent must already exist.
+        value:
+            Optional literal value.
+        units:
+            Optional ``units`` attribute. It labels the values; it does not
+            convert them. Use :meth:`EventColumn.convert_units` to convert.
+        **creation:
+            Dataset creation options: ``dtype``, ``shape``, ``maxshape``,
+            ``chunks``, ``compression``, ``compression_opts``, ``shuffle``,
+            ``fletcher32``, ``scaleoffset``, ``fillvalue``,
+            ``track_times`` or ``track_order``.
+
+            ``dtype`` declares the output type: values bound later are cast
+            to it, and a cast that would overflow or lose integer values is
+            an error. A ``dtype`` passed to a binding method overrides it.
+            Without a declared dtype, the dataset takes the dtype of the
+            value or source data.
+
+        Returns
+        -------
+        :
+            The new dataset.
+
+        Examples
+        --------
+        >>> recipe = create_empty_recipe()
+        >>> recipe.add_dataset("/title", "Simulated run")
+        NodeProxy('/title')
+        >>> recipe.add_dataset("/duration", dtype="float64", units="s")
+        NodeProxy('/duration')
+        """
         if units is not None and not isinstance(units, str):
             raise TypeError("units must be a string or None")
         path = _path(path)
@@ -875,14 +1303,14 @@ class NexusTemplate:
         parent, name = self._parent(path)
         if name in self._children(parent):
             raise ValueError(f"a node already exists at {path}")
-        if value is not _UNSET:
+        if value is not None:
             shape, dtype = _literal_spec(value)
             spec.setdefault("shape", shape)
             spec.setdefault("dtype", dtype)
         elif "shape" in spec:
             spec.setdefault("dtype", np.dtype("float32"))
         node = self._new_node("dataset", creation=spec, explicit_creation=set(creation))
-        if value is not _UNSET:
+        if value is not None:
             node.bindings.append(Binding("literal", value))
         dataset = self._insert(path, node)
         if units is not None:
@@ -902,7 +1330,23 @@ class NexusTemplate:
     def create_link(
         self, path: str, target: str | h5py.SoftLink | h5py.ExternalLink
     ) -> NodeProxy:
-        """Add an explicit hard alias (a path string), soft link, or external link."""
+        """Add a link to an existing object.
+
+        Parameters
+        ----------
+        path:
+            Absolute path of the new link.
+        target:
+            An absolute path string creates a hard link: both paths then
+            name the same object, and edits through either affect both.
+            An ``h5py.SoftLink`` or ``h5py.ExternalLink`` creates that
+            link; its target is not checked.
+
+        Returns
+        -------
+        :
+            The new link.
+        """
         path = _path(path)
         if isinstance(target, str):
             node = self._lookup(_path(target))
@@ -939,6 +1383,22 @@ class NexusTemplate:
     def move(
         self, old_path: str, new_path: str, *, repair_links: bool = False
     ) -> NodeProxy:
+        """Move or rename a group or dataset.
+
+        Parameters
+        ----------
+        old_path, new_path:
+            Current and new absolute paths. The new parent must exist.
+        repair_links:
+            Also rewrite soft links and NeXus ``target`` attributes that
+            point into the moved object. Without it, an ``"info"``
+            diagnostic reminds you to check them.
+
+        Returns
+        -------
+        :
+            The moved node at its new path.
+        """
         old_path, new_path = _path(old_path), _path(new_path)
         old_parent, old_name = self._parent(old_path)
         node = self._child(old_parent, old_name)
@@ -973,7 +1433,7 @@ class NexusTemplate:
         else:
             self._diagnostics.append(
                 Diagnostic(
-                    "warning",
+                    "info",
                     new_path,
                     f"Moved from {old_path} without link repair; inspect soft links "
                     "and NeXus target attributes",
@@ -989,8 +1449,17 @@ class NexusTemplate:
             else path
         )
 
-    def repair_links(self, old_path: str, new_path: str) -> NexusTemplate:
-        """Repair incoming paths; use move(repair_links=True) for relocation."""
+    def repair_links(self, old_path: str, new_path: str) -> NexusRecipe:
+        """Rewrite soft links and ``target`` attributes from one path to another.
+
+        Use :meth:`move` with ``repair_links=True`` to move and repair in
+        one step. This method is for objects that were already relocated.
+
+        Returns
+        -------
+        :
+            This recipe.
+        """
         old_path, new_path = _path(old_path), _path(new_path)
         if old_path == "/":
             raise ValueError("repairing the root path is not supported")
@@ -1140,7 +1609,7 @@ class NexusTemplate:
                 RetainedDataset(
                     aliases[0],
                     tuple(aliases[1:]),
-                    self.base_path,
+                    self.template_path,
                     node.base_path,
                     node.original_shape,
                     node.original_dtype,
@@ -1153,10 +1622,23 @@ class NexusTemplate:
         return records
 
     def retained_datasets(self, min_bytes: int = 0) -> list[RetainedDataset]:
-        """Audit inherited payloads, counting shared hard-linked objects once.
+        """List datasets that will be copied unchanged from the template file.
 
-        Unknown logical sizes are always included, regardless of the threshold.
-        This never opens an external target or reads a dataset value.
+        Use this to find large measured data, for example old event data,
+        that you may want to delete or replace before writing. Only
+        metadata is read.
+
+        Parameters
+        ----------
+        min_bytes:
+            Only list datasets of at least this many bytes. Datasets whose
+            size cannot be determined are always listed.
+
+        Returns
+        -------
+        :
+            One record per stored object; hard-linked paths are listed as
+            :attr:`RetainedDataset.aliases` of a single record.
         """
         if (
             isinstance(min_bytes, bool)
@@ -1171,13 +1653,23 @@ class NexusTemplate:
         *,
         retained_warning_bytes: int | None = 100 * 1024**2,
     ) -> ValidationReport:
-        """Validate metadata without inspecting a source or executing providers.
+        """Check the recipe for problems before writing.
 
-        The threshold is advisory. ``None`` disables large-inheritance warnings.
-        Provider execution and schema validation are the writer's responsibility;
-        callbacks and result selectors are never invoked here.
-        Whole dynamic bindings defer selected rank, bounds, and broadcasting
-        checks to the writer; selection syntax and known dtypes are still checked.
+        Only metadata is checked: callbacks are not run, no events are read
+        and the McStas file is not opened. :func:`write_nexus` repeats these
+        checks and also checks the McStas file.
+
+        Parameters
+        ----------
+        retained_warning_bytes:
+            Warn about retained template datasets of at least this size.
+            ``None`` disables the warning.
+
+        Returns
+        -------
+        :
+            The findings. Call :meth:`ValidationReport.raise_if_errors` to
+            stop on errors.
         """
         if retained_warning_bytes is not None and (
             isinstance(retained_warning_bytes, bool)
@@ -1192,7 +1684,7 @@ class NexusTemplate:
                 (
                     *self._diagnostics,
                     Diagnostic(
-                        "error", "/", f"Cannot inspect template metadata: {error}"
+                        "error", "/", f"Cannot inspect recipe metadata: {error}"
                     ),
                 )
             )
@@ -1261,7 +1753,7 @@ class NexusTemplate:
                 add("warning", path, adaptation)
             if node.edits and len(aliases) > 1:
                 add(
-                    "warning",
+                    "info",
                     path,
                     f"Edits affect all hard-link aliases: {_brief(aliases)}",
                 )
@@ -1500,7 +1992,7 @@ class NexusTemplate:
                 )
             if spec.get("fillvalue") is not None and dtype.subdtype is None:
                 try:
-                    NexusTemplate._validate_literal(
+                    NexusRecipe._validate_literal(
                         spec["fillvalue"], (), dtype, False, True
                     )
                 except (TypeError, ValueError, OverflowError) as error:
@@ -1648,8 +2140,23 @@ class NexusTemplate:
                 "specify dtype explicitly"
             )
 
-    def summary(self, source: Any = None, limit: int = 20) -> str:
-        """Bounded help from metadata, never from callback execution or sampling."""
+    def summary(self, limit: int = 20) -> str:
+        """Describe the recipe as text, one line per node.
+
+        Shows each node's origin (template file or new), its bindings and
+        attributes, and every event source with its preprocessing and
+        sampling. Callbacks are listed by name and description, not run.
+
+        Parameters
+        ----------
+        limit:
+            Maximum number of nodes and sources to list.
+
+        Returns
+        -------
+        :
+            The summary text.
+        """
         if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
             raise ValueError("limit must be a positive integer")
         try:
@@ -1665,10 +2172,7 @@ class NexusTemplate:
             )
             key = id(provider)
             if key not in labels:
-                sampled = any(
-                    getattr(provider, name, None) is not None
-                    for name in ("sampling", "sampling_settings", "settings")
-                )
+                sampled = getattr(provider, "sampling", None) is not None
                 prefix = "sample" if sampled else "source"
                 counters[prefix] += 1
                 labels[key] = (f"{prefix}{counters[prefix]}", provider)
@@ -1707,8 +2211,8 @@ class NexusTemplate:
                     provider_label(binding.value)
                 elif binding.kind == "result":
                     provider_label(binding.value[0])
-        base = _brief(str(self.base_path)) if self.base_path else "empty"
-        lines = [f"NexusTemplate: base={base}"]
+        base = _brief(str(self.template_path)) if self.template_path else "empty"
+        lines = [f"NexusRecipe: template={base}"]
         for label, provider in islice(labels.values(), limit):
             lines.append(f"{label}: {self._provider_description(provider)}")
             stages = getattr(provider, "preprocessors", ())
@@ -1828,27 +2332,53 @@ class NexusTemplate:
             if description is not None and not callable(description)
             else provider
         )
-        settings = getattr(provider, "sampling", None)
-        if settings is not None and hasattr(settings, "n_samples"):
-            text = (
-                f"weighted sample requested={settings.n_samples}, "
-                f"seed={getattr(settings, 'seed', None)}; " + text
-            )
         return _brief(text, 220)
 
     def __repr__(self) -> str:
-        base = _brief(str(self.base_path)) if self.base_path else None
+        base = _brief(str(self.template_path)) if self.template_path else None
         return (
-            f"NexusTemplate(base_path={base!r}, moves={len(self._moves)}, "
+            f"NexusRecipe(template_path={base!r}, moves={len(self._moves)}, "
             f"removals={len(self._removals)})"
         )
 
 
-def create_template(path: str | Path) -> NexusTemplate:
-    """Record a base path without opening it or copying any content."""
-    return NexusTemplate(path)
+def create_recipe(template_path: str | Path) -> NexusRecipe:
+    """Start a recipe from an existing NeXus file used as a template.
+
+    The new recipe contains the template file's full layout, metadata and data.
+    Edit it, then call :func:`write_nexus` to write a new file. The template
+    file is only read, never modified, and nothing is read until you inspect
+    or write the recipe.
+
+    Parameters
+    ----------
+    template_path:
+        Path of a NeXus file that the target software is known to read, for
+        example a measured file or a facility skeleton file.
+
+    Returns
+    -------
+    :
+        A recipe backed by the template file.
+
+    Examples
+    --------
+    >>> recipe = create_recipe("instrument-template.nxs")  # doctest: +SKIP
+    >>> recipe["/entry/title"].set_value("Simulated run")  # doctest: +SKIP
+    """
+    return NexusRecipe(template_path)
 
 
-def create_empty_template() -> NexusTemplate:
-    """Create an NXroot with no file, temporary file, or assumed child layout."""
-    return NexusTemplate()
+def create_empty_recipe() -> NexusRecipe:
+    """Start a recipe with an empty layout.
+
+    The root group has ``NX_class="NXroot"``, which can be changed through
+    ``recipe.attrs``. Add groups and datasets with
+    :meth:`NexusRecipe.add_group` and :meth:`NexusRecipe.add_dataset`.
+
+    Returns
+    -------
+    :
+        An empty recipe.
+    """
+    return NexusRecipe()

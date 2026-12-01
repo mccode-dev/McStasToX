@@ -2,6 +2,7 @@
 # Copyright (c) 2026 McCode-dev contributors (https://github.com/mccode-dev)
 """Public writer integration tests using real, independent synthetic HDF5 inputs."""
 
+import dataclasses
 import importlib
 import math
 import os
@@ -188,7 +189,7 @@ def _watch_io(monkeypatch, *, read_limits, output_path, write_limits=None):
 def _spy_sampler(monkeypatch):
     """Wrap the real public sampler, also covering a writer's imported alias."""
     sampling = importlib.import_module("mcstastox.Sampling")
-    writer = importlib.import_module("mcstastox.NexusWrite")
+    writer = importlib.import_module("mcstastox._writer")
     original = sampling.sample_event_chunks
     calls = []
 
@@ -206,7 +207,7 @@ def _spy_sampler(monkeypatch):
 def test_empty_template_writes_literals_attributes_scalars_and_empty_arrays(
     output_path,
 ):
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.attrs["creator"] = "integration test"
     entry = template.add_group("/entry", nx_class=None)
     entry.attrs["NX_class"] = "NXentry"
@@ -246,7 +247,7 @@ def test_unmodified_template_semantically_preserves_data_metadata_properties_and
     base_file, output_path
 ):
     before = base_file.read_bytes()
-    template = mcstastox.create_template(base_file)
+    template = mcstastox.create_recipe(base_file)
 
     report = mcstastox.write_nexus(template, output_path, read_chunk_size=5)
 
@@ -303,7 +304,7 @@ def test_deleted_and_fully_replaced_payloads_are_never_read_even_through_aliases
         read_limits={(base_file.resolve(), path): 0 for path in forbidden},
         output_path=output_path,
     )
-    template = mcstastox.create_template(base_file)
+    template = mcstastox.create_recipe(base_file)
     del template["/entry/obsolete"]
     replacement = np.full((7, 3), 99, dtype="int32")
     template["/entry/data"].set_value(replacement)
@@ -317,9 +318,9 @@ def test_deleted_and_fully_replaced_payloads_are_never_read_even_through_aliases
             assert file[path].id == file["entry/data"].id
         assert file["entry/data"].attrs["units"] == "counts"
         assert file["entry/data"].compression == "gzip"
-    warnings = {(d.path, d.message) for d in template.validate().warnings}
-    assert any("aliases" in message for _, message in warnings)
-    assert warnings <= {(d.path, d.message) for d in report.diagnostics}
+    notes = {(d.path, d.message) for d in template.validate().info}
+    assert any("aliases" in message for _, message in notes)
+    assert notes <= {(d.path, d.message) for d in report.diagnostics}
     assert base_file.read_bytes() == before
 
 
@@ -332,7 +333,7 @@ def test_retained_multidimensional_copies_tile_within_large_rows(
     with h5py.File(path, "w") as file:
         file.create_dataset("cube", data=values, chunks=(2, 5, 7) if chunked else None)
     before = path.read_bytes()
-    template = mcstastox.create_template(path)
+    template = mcstastox.create_recipe(path)
     reads, writes = _watch_io(
         monkeypatch,
         read_limits={(path.resolve(), "/cube"): 11},
@@ -354,7 +355,7 @@ def test_raw_source_copies_preserve_dtype_and_honor_separate_per_copy_batches(
     source_file, output_path, monkeypatch
 ):
     before = source_file.read_bytes()
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     target = template.add_dataset("/raw", shape=(0,), dtype="int16")
     target.copy_from("/entry2/raw", read_chunk_size=4, write_chunk_size=3, chunks=(5,))
     target.attrs["units"] = "destination units"
@@ -399,7 +400,7 @@ def test_raw_source_copies_preserve_dtype_and_honor_separate_per_copy_batches(
 def test_full_string_replacements_widen_without_losing_shape_or_attributes(
     base_file, output_path
 ):
-    template = mcstastox.create_template(base_file)
+    template = mcstastox.create_recipe(base_file)
     template["/entry/title"].set_value("A much longer scalar title")
     template["/entry/fixed"].set_value(["A much longer length-one string"])
 
@@ -438,7 +439,7 @@ def test_source_template_replaces_only_shared_detector_events_and_preserves_meta
         component_name="Detector", variables=("id", "t"), read_chunk_size=2
     ).sample(settings)
     pulse_period_s = 0.0025
-    template = mcstastox.create_template(source_file)
+    template = mcstastox.create_recipe(source_file)
     detector = template[aliases[0]]
     del detector["events"]
     detector.attrs["mcstas_original_variables"].set_from(
@@ -531,7 +532,7 @@ def test_selected_callback_string_update_rejects_truncation_atomically(
     base_file, output_path
 ):
     before = base_file.read_bytes()
-    template = mcstastox.create_template(base_file)
+    template = mcstastox.create_recipe(base_file)
     calls = []
 
     def too_long(source):
@@ -561,7 +562,7 @@ def test_event_destination_integer_casts_fail_instead_of_wrapping_or_rounding(
 ):
     before = source_file.read_bytes()
     events = mcstastox.event_source(component_name="Detector", variables="id")
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids", shape=(0,), dtype=dtype).copy_from(
         events["id"].offset(offset), dtype=dtype
     )
@@ -585,7 +586,7 @@ def test_one_shared_sample_fans_out_mapped_ids_converted_time_and_duration(
     events = mcstastox.event_source(
         component_name="Detector", variables=("id", "t", "L"), read_chunk_size=2
     ).sample(settings)
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_group("/entry", nx_class=None).add_group("events", nx_class=None)
     template.add_group("/analysis", nx_class=None)
     mapping = {0: 1001, 1: 1002, 2: 1010, 3: 1011, 4: 1020}
@@ -658,7 +659,7 @@ def test_sampled_columns_and_table_match_direct_sampler_for_identical_read_parti
 ):
     settings = mcstastox.SamplingSettings(29, seed=17, ordered=ordered, weight_key="w")
     components = ["Second", "Empty", "Detector"]
-    variables = ["id", "t", "w"] + (["p"] if filter_zeros else [])
+    variables = ["id", "t", "w"]
     with mcstastox.Read(
         source_file.parent, filename=source_file.name, entry_number=2
     ) as source:
@@ -667,7 +668,7 @@ def test_sampled_columns_and_table_match_direct_sampler_for_identical_read_parti
         )
         if filter_zeros:
             chunks = (
-                {key: values[chunk["p"] != 0] for key, values in chunk.items()}
+                {key: values[chunk["w"] != 0] for key, values in chunk.items()}
                 for chunk in chunks
             )
         expected = mcstastox.sample_event_chunks(chunks, settings)
@@ -676,9 +677,9 @@ def test_sampled_columns_and_table_match_direct_sampler_for_identical_read_parti
         variables=("id", "t", "w"),
         read_chunk_size=2,
         filter_zeros=filter_zeros,
-        weight_key="p",
+        weight_key="w",
     ).sample(settings)
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids", shape=(0,), dtype="int64").copy_from(events["id"])
     template.add_dataset("/table", shape=(0, 3), dtype="float64").copy_from(
         events, columns=("t", "w", "id")
@@ -721,7 +722,7 @@ def test_empty_and_zero_weight_samples_keep_declared_schema_and_unavailable_stat
     events = mcstastox.event_source(
         component_name=component, variables=("id", "t", "w"), read_chunk_size=2
     ).sample(mcstastox.SamplingSettings(7, seed=42, weight_key="w"))
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids", shape=(0,), dtype="int64").copy_from(events["id"])
     template.add_dataset("/table", shape=(0, 3), dtype="float64").copy_from(
         events, columns=("id", "t", "w")
@@ -755,7 +756,7 @@ def test_unavailable_direct_duration_binding_fails_before_publication(
     events = mcstastox.event_source(component_name="Empty", variables="id").sample(
         mcstastox.SamplingSettings(7, seed=42)
     )
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids", shape=(0,), dtype="int64").copy_from(events["id"])
     template.add_dataset("/duration", shape=(), dtype="float64").set_from_result(
         events, "effective_duration"
@@ -780,7 +781,7 @@ def test_unsampled_events_stream_once_without_materializing_all_chunks(
         filter_zeros=filter_zeros,
         weight_key="w",
     )
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     transformed = 0
     iterations = []
 
@@ -860,7 +861,7 @@ def test_row_alignment_callback_failure_cleans_partially_written_sibling_tempfil
         calls.append(len(values))
         return values if len(calls) == 1 else values[:-1]
 
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids", shape=(0,), dtype="int64").copy_from(
         events["id"].map(break_alignment, dtype="int64")
     )
@@ -880,7 +881,7 @@ def test_borrowed_read_keeps_selected_entry_and_stays_open_after_success_and_fai
 ):
     before = source_file.read_bytes()
     events = mcstastox.event_source(component_name="Detector", variables="id")
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids", shape=(0,), dtype="int64").copy_from(events["id"])
     title = template.add_dataset("/title").set_from(
         lambda source: source.entry.read_text("title")
@@ -920,7 +921,7 @@ def test_borrowed_read_keeps_selected_entry_and_stays_open_after_success_and_fai
 def test_overwrite_requires_explicit_permission_and_success_replaces_the_output(
     output_path,
 ):
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     value = template.add_dataset("/value", value=1)
     mcstastox.write_nexus(template, output_path)
     before = output_path.read_bytes()
@@ -941,7 +942,7 @@ def test_overwrite_requires_explicit_permission_and_success_replaces_the_output(
 def test_fsync_occurs_after_hdf5_close_and_before_publication(
     output_path, monkeypatch, overwrite
 ):
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/value", value=42)
     if overwrite:
         output_path.write_bytes(b"previous output")
@@ -976,7 +977,7 @@ def test_fsync_occurs_after_hdf5_close_and_before_publication(
 def test_fsync_failure_preserves_output_and_cleans_temporary(
     output_path, monkeypatch, overwrite
 ):
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/value", value=42)
     if overwrite:
         output_path.write_bytes(b"previous output")
@@ -998,7 +999,7 @@ def test_fsync_failure_preserves_output_and_cleans_temporary(
 def test_no_overwrite_preserves_output_created_during_link_race(
     output_path, monkeypatch
 ):
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/value", value=42)
     original_link = os.link
     calls = []
@@ -1020,7 +1021,7 @@ def test_no_overwrite_preserves_output_created_during_link_race(
 def test_failed_overwrite_preserves_previous_output_and_closes_owned_source(
     source_file, output_path
 ):
-    initial = mcstastox.create_empty_template()
+    initial = mcstastox.create_empty_recipe()
     initial.add_dataset("/old", value=123)
     mcstastox.write_nexus(initial, output_path)
     before = output_path.read_bytes()
@@ -1040,7 +1041,7 @@ def test_failed_overwrite_preserves_previous_output_and_closes_owned_source(
         assert output_path.read_bytes() == before
         raise RuntimeError("validator rejected completed output")
 
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/new").set_from(from_source)
     with pytest.raises(RuntimeError, match="validator rejected completed output"):
         mcstastox.write_nexus(
@@ -1064,7 +1065,7 @@ def test_output_cannot_alias_either_input_even_with_overwrite_permission(
     base_file, source_file, output_path, alias_kind
 ):
     original = {path: path.read_bytes() for path in (base_file, source_file)}
-    template = mcstastox.create_template(base_file)
+    template = mcstastox.create_recipe(base_file)
     for input_path in (base_file, source_file):
         if alias_kind == "same":
             destination = input_path
@@ -1098,7 +1099,7 @@ def test_validators_see_open_completed_output_before_publication_and_receive_pro
     events = mcstastox.event_source(component_name="Detector", variables="id").sample(
         mcstastox.SamplingSettings(11, seed=42)
     )
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids", shape=(0,), dtype="int64").copy_from(events["id"])
     template.add_dataset("/duration", shape=(), dtype="float64").set_from_result(
         events, "effective_duration"
@@ -1153,7 +1154,7 @@ def test_source_and_result_callbacks_bind_values_and_attributes_before_owned_clo
     events = mcstastox.event_source(
         component_name="Detector", variables="id", read_chunk_size=2
     ).sample(mcstastox.SamplingSettings(13, seed=42, weight_key="w"))
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     handles = []
     result_calls = []
 
@@ -1206,7 +1207,7 @@ def test_separately_constructed_samples_are_not_deduplicated_by_equal_settings(
     settings = mcstastox.SamplingSettings(19, seed=42)
     original = mcstastox.event_source(component_name="Detector", variables="id")
     first, second = original.sample(settings), original.sample(settings)
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/first", shape=(0,), dtype="int64").copy_from(first["id"])
     template.add_dataset("/second", shape=(0,), dtype="int64").copy_from(second["id"])
 
@@ -1230,7 +1231,7 @@ def test_template_reuse_with_fixed_seed_is_independent_of_output_batch_size(
     events = mcstastox.event_source(
         component_name="Detector", variables=("id", "t"), read_chunk_size=2
     ).sample(mcstastox.SamplingSettings(37, seed=7))
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     batch_limit = 0
     observed_batches = []
 
@@ -1275,7 +1276,7 @@ def test_reusing_an_unseeded_template_starts_a_fresh_sampling_execution(
     events = mcstastox.event_source(component_name="Detector", variables="id").sample(
         mcstastox.SamplingSettings(41, seed=None)
     )
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids", shape=(0,), dtype="int64").copy_from(events["id"])
     for number in range(2):
         destination = output_path.with_name(f"unseeded-{number}.nxs")
@@ -1297,11 +1298,11 @@ def test_unsupported_retained_references_block_publication_until_explicitly_remo
         file.create_dataset("refs", data=[target.ref], dtype=h5py.ref_dtype)
         file.attrs["object_reference"] = target.ref
     before = path.read_bytes()
-    initial = mcstastox.create_empty_template()
+    initial = mcstastox.create_empty_recipe()
     initial.add_dataset("/previous", value=123)
     mcstastox.write_nexus(initial, output_path)
     previous = output_path.read_bytes()
-    template = mcstastox.create_template(path)
+    template = mcstastox.create_recipe(path)
     reads, _ = _watch_io(
         monkeypatch,
         read_limits={(path.resolve(), "/refs"): 0},
@@ -1337,7 +1338,7 @@ def test_moved_retained_data_and_partial_updates_preserve_aliases_and_repair_sof
         file["absolute"] = h5py.SoftLink("/old/data")
         file["old/relative"] = h5py.SoftLink("data")
     before = path.read_bytes()
-    template = mcstastox.create_template(path)
+    template = mcstastox.create_recipe(path)
     template.add_group("/new", nx_class=None)
     template.move("/old", "/new/moved", repair_links=True)
     selection = (slice(1, 6, 2), slice(0, 3, 2))
@@ -1362,3 +1363,39 @@ def test_moved_retained_data_and_partial_updates_preserve_aliases_and_repair_sof
         assert data.attrs["unrelated"] == "/old/data"
         assert file.get("absolute", getlink=True).path == "/new/moved/data"
     assert path.read_bytes() == before
+
+
+def test_any_provider_finds_results_and_declared_event_dtype_is_kept(
+    source_file, output_path
+):
+    events = mcstastox.event_source(
+        component_name=["Second", "Empty", "Detector"],
+        variables=("id", "t", "w"),
+        weight_key="w",
+    ).sample(mcstastox.SamplingSettings(7, seed=3, weight_key="w"))
+    column = events["id"]
+    transform = events.transform(
+        lambda chunk: {"time": chunk["t"]}, inputs=("t",), schema={"time": "float64"}
+    )
+    recipe = mcstastox.create_empty_recipe()
+    recipe.add_dataset("/ids", dtype="int32").copy_from(column)
+    recipe.add_dataset("/times").copy_from(transform["time"])
+    recipe.add_dataset("/n_from_column").set_from_result(column, "n_selected")
+    recipe.add_dataset("/n_from_transform").set_from_result(transform, "n_selected")
+
+    report = mcstastox.write_nexus(
+        recipe, output_path, source=str(source_file), entry_number=2
+    )
+
+    assert report.sources[column] is report.sources[events]
+    assert report.sources[transform["time"]] is report.sources[events]
+    assert column in report.sources
+    assert transform in report.preprocessing
+    with pytest.raises(TypeError):
+        report.destinations["/ids"] = None
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        report.output = output_path
+    with h5py.File(output_path, "r") as file:
+        assert file["ids"].dtype == np.dtype("int32")
+        assert file["ids"].shape == (7,)
+        assert file["n_from_column"][()] == file["n_from_transform"][()] == 7

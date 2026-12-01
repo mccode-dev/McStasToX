@@ -71,7 +71,7 @@ def test_external_source_dataset_cannot_overwrite_its_resolved_input(
         file["entry1/linked"] = h5py.ExternalLink("dependency.h5", "/payload")
     before = {path: path.read_bytes() for path in (source_file, dependency)}
     siblings = set(tmp_path.iterdir())
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/copied").copy_from("/entry1/linked")
 
     with pytest.raises((ValueError, OSError), match=r"(?i)(alias|input|same|source)"):
@@ -87,7 +87,7 @@ def test_retained_external_link_target_cannot_be_overwritten(tmp_path):
     with h5py.File(dependency, "w") as file:
         file.create_dataset("payload", data=np.arange(5))
     before = dependency.read_bytes()
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.create_link("/linked", h5py.ExternalLink(str(dependency), "/payload"))
 
     with pytest.raises(ValueError, match=r"aliases.*external input"):
@@ -101,7 +101,7 @@ def test_unsampled_row_count_can_be_bound_by_result_field_name(
     source_file, output_path
 ):
     events = mcstastox.event_source(component_name="Detector", variables="id")
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/count").set_from_result(events, "n_written")
     template.attrs["count"].set_from_result(events, "n_written")
 
@@ -118,7 +118,7 @@ def test_selected_result_binding_runs_before_later_selected_updates(
     source_file, output_path, patch_kind
 ):
     events = mcstastox.event_source(component_name="Detector", variables="id")
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     target = template.add_dataset("/values", value=[0, 0])
     calls = []
 
@@ -149,7 +149,7 @@ def test_whole_result_dataset_accepts_later_selected_literal_and_callback_patche
     source_file, output_path
 ):
     events = mcstastox.event_source(component_name="Detector", variables="id")
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     target = template.add_dataset("/values", shape=(0,), dtype="int64")
     target.set_from_result(events, lambda result: np.array([result.n_written, 7, 8]))
     target.set_value(99, selection=0)
@@ -165,7 +165,7 @@ def test_whole_event_projection_accepts_ordered_selected_patches(
     source_file, output_path
 ):
     events = mcstastox.event_source(component_name="Detector", variables="id")
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     target = template.add_dataset("/ids", shape=(0,), dtype="int64")
     target.copy_from(events["id"])
     target.set_from_result(events, lambda result: result.n_written, selection=0)
@@ -180,7 +180,7 @@ def test_whole_event_projection_accepts_ordered_selected_patches(
 
 def test_selected_event_column_binding_remains_unsupported(source_file, output_path):
     events = mcstastox.event_source(component_name="Detector", variables="id")
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids", shape=(3,), dtype="int64").copy_from(
         events["id"], selection=slice(None)
     )
@@ -198,7 +198,7 @@ def test_independent_samples_release_all_arrays_before_the_next_sampler_call(
     source_file, output_path, monkeypatch, project_events
 ):
     sampling = importlib.import_module("mcstastox.Sampling")
-    writer = importlib.import_module("mcstastox.NexusWrite")
+    writer = importlib.import_module("mcstastox._writer")
     original = sampling.sample_event_chunks
     references = []
 
@@ -220,7 +220,7 @@ def test_independent_samples_release_all_arrays_before_the_next_sampler_call(
     )
     settings = mcstastox.SamplingSettings(11, seed=17)
     providers = (original_source.sample(settings), original_source.sample(settings))
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     for index, provider in enumerate(providers):
         template.add_dataset(f"/count{index}", shape=(), dtype="int64").set_from_result(
             provider, lambda result: result.n_written
@@ -269,7 +269,7 @@ def test_independent_samples_release_all_arrays_before_the_next_sampler_call(
 )
 def test_tiles_first_yield_does_not_pool_large_axis_ranges(shape):
     # The private iterator is tested directly to isolate its memory invariant.
-    writer = importlib.import_module("mcstastox.NexusWrite")
+    writer = importlib.import_module("mcstastox._writer")
     gc.collect()
     tracemalloc.start()
     try:
@@ -290,7 +290,7 @@ def test_tiles_first_yield_does_not_pool_large_axis_ranges(shape):
 def test_acyclic_group_aliases_preserve_distinct_parents_and_nested_children(
     output_path, nested_alias
 ):
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     target = template.add_group("/a", nx_class=None)
     target.attrs["role"] = "shared target"
     nested = target.add_group("nested", nx_class=None)
@@ -330,7 +330,7 @@ def test_acyclic_group_aliases_preserve_distinct_parents_and_nested_children(
 def test_cleanup_error_after_no_overwrite_publication_is_a_reported_warning(
     output_path, failed_temp_unlinks
 ):
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/value", value=42)
 
     report = mcstastox.write_nexus(template, output_path)
@@ -354,7 +354,7 @@ def test_cleanup_error_does_not_mask_the_original_callback_failure(
     def fail(source):
         raise original_error
 
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/value").set_from(fail)
 
     with pytest.raises(RuntimeError, match="original callback failure") as error:
@@ -381,7 +381,7 @@ def test_full_widening_inherited_fixed_utf8_preserves_text_encoding(
         assert h5py.check_string_dtype(text.dtype).encoding == "utf-8"
         text.attrs["description"] = "inherited text"
     before = base.read_bytes()
-    template = mcstastox.create_template(base)
+    template = mcstastox.create_recipe(base)
     replacement = np.array([b"caf\xc3\xa9"], dtype="S5")
     if binding == "callback":
         template["/text"].set_from(lambda source: replacement)
@@ -411,7 +411,7 @@ def test_ordinary_copy_rejects_top_level_hdf5_array_datatype_before_publication(
         dataset[:] = np.arange(6, dtype="int16").reshape(2, 3)
         assert dataset.dtype.subdtype is not None
     before = source_file.read_bytes()
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/copied").copy_from("/entry1/array")
 
     with pytest.raises(
@@ -456,7 +456,7 @@ def test_ordinary_copy_rejects_indirect_storage_in_preflight_without_payload_rea
         return 1
 
     monkeypatch.setattr(h5py.Dataset, "__getitem__", observed)
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/a_callback").set_from(callback)
     template.add_dataset("/copied").copy_from("/entry1/indirect")
 

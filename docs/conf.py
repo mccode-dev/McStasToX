@@ -32,6 +32,7 @@ extensions = [
     'sphinx_autodoc_typehints',
     'sphinx_copybutton',
     'sphinx_design',
+    'sphinxcontrib.mermaid',
     'nbsphinx',
     'myst_parser',
 ]
@@ -53,6 +54,9 @@ myst_enable_extensions = [
 ]
 
 myst_heading_anchors = 3
+
+# Render ```mermaid code fences in Markdown pages as diagrams.
+myst_fence_as_directive = ["mermaid"]
 
 autodoc_type_aliases = {
     'array_like': 'array_like',

@@ -8,14 +8,14 @@ import h5py
 import numpy as np
 import pytest
 
-from mcstastox.NexusTemplate import (
+from mcstastox._recipe import (
     Binding,
     Diagnostic,
-    NexusTemplate,
+    NexusRecipe,
     NodePlan,
     ValidationReport,
-    create_empty_template,
-    create_template,
+    create_empty_recipe,
+    create_recipe,
 )
 
 
@@ -55,7 +55,7 @@ def utf8_template(request, tmp_path, no_payload_reads):
         file.create_dataset(
             "text", shape=(1,), dtype=h5py.string_dtype("utf-8", request.param)
         )
-    return create_template(path)
+    return create_recipe(path)
 
 
 @dataclass(eq=False)
@@ -78,24 +78,24 @@ def test_constructors_and_repr_are_lazy(tmp_path, monkeypatch):
         pytest.fail("constructors and repr must not open or create files")
 
     monkeypatch.setattr(h5py, "File", forbidden)
-    backed = create_template(tmp_path / "not-created.nxs")
-    empty = create_empty_template()
-    assert isinstance(backed, NexusTemplate)
-    assert isinstance(empty, NexusTemplate)
-    assert backed.base_path == tmp_path / "not-created.nxs"
-    assert empty.base_path is None
+    backed = create_recipe(tmp_path / "not-created.nxs")
+    empty = create_empty_recipe()
+    assert isinstance(backed, NexusRecipe)
+    assert isinstance(empty, NexusRecipe)
+    assert backed.template_path == tmp_path / "not-created.nxs"
+    assert empty.template_path is None
     assert "not-created.nxs" in repr(backed)
-    assert "base_path=None" in repr(empty)
+    assert "template_path=None" in repr(empty)
     assert len(repr(backed)) < 300
     assert backed._objects == {}
     assert empty.retained_datasets() == []
     assert not empty.validate().diagnostics
     assert set(empty._snapshot()) == {"/"}
-    assert "base=empty" in empty.summary()
+    assert "template=empty" in empty.summary()
 
 
 def test_empty_root_default_and_reference_root_preservation(tmp_path):
-    empty = create_empty_template()
+    empty = create_empty_recipe()
     assert empty.attrs["NX_class"].binding.value == "NXroot"
     del empty.attrs["NX_class"]
     assert "NX_class" not in empty.attrs
@@ -103,16 +103,16 @@ def test_empty_root_default_and_reference_root_preservation(tmp_path):
     path = tmp_path / "reference.nxs"
     with h5py.File(path, "w") as file:
         file.attrs["NX_class"] = "custom"
-    assert create_template(path).attrs["NX_class"].binding.value == "custom"
+    assert create_recipe(path).attrs["NX_class"].binding.value == "custom"
     with h5py.File(path, "w"):
         pass
-    assert "NX_class" not in create_template(path).attrs
+    assert "NX_class" not in create_recipe(path).attrs
 
 
 def test_dataset_units_are_attributes_and_validate_before_mutation(tmp_path):
     from mcstastox import write_nexus
 
-    template = create_empty_template()
+    template = create_empty_recipe()
     group = template.add_group("/entry", nx_class="NXentry")
     direct = template.add_dataset("/direct", [1, 2], units="mm")
     relative = group.add_dataset("relative", value=[3, 4], units="s")
@@ -137,7 +137,7 @@ def test_dataset_units_are_attributes_and_validate_before_mutation(tmp_path):
 
 
 def test_empty_layout_and_intentionally_empty_datasets(no_payload_reads):
-    template = create_empty_template()
+    template = create_empty_recipe()
     entry = template.add_group("/entry", nx_class="NXentry")
     entry.add_dataset("title", value="Simulated events")
     events = entry.add_group("events", nx_class="NXevent_data")
@@ -159,7 +159,7 @@ def test_empty_layout_and_intentionally_empty_datasets(no_payload_reads):
 
 
 def test_add_group_nx_class_contract_and_attribute_edits(base_file):
-    template = create_template(base_file)
+    template = create_recipe(base_file)
     entry = template["/entry"]
     inherited = entry.attrs["NX_class"].binding.value
     plain = template.add_group("/plain", nx_class=None)
@@ -175,7 +175,7 @@ def test_add_group_nx_class_contract_and_attribute_edits(base_file):
 
 @pytest.mark.parametrize("proxy", [False, True])
 def test_add_group_requires_keyword_and_rejects_invalid_class_without_mutation(proxy):
-    template = create_empty_template()
+    template = create_empty_recipe()
     parent = template["/"] if proxy else template
     with pytest.raises(TypeError):
         parent.add_group("bad")
@@ -189,7 +189,7 @@ def test_add_group_requires_keyword_and_rejects_invalid_class_without_mutation(p
 def test_targeted_lookup_does_not_materialize_unrelated_tree(
     base_file, no_payload_reads
 ):
-    template = create_template(base_file)
+    template = create_recipe(base_file)
     title = template["/entry/title"]
     assert repr(title) == "NodeProxy('/entry/title')"
     assert title.kind == "dataset"
@@ -198,7 +198,7 @@ def test_targeted_lookup_does_not_materialize_unrelated_tree(
 
 
 def test_snapshot_contract_and_copied_original_attributes(base_file, no_payload_reads):
-    template = create_template(base_file)
+    template = create_recipe(base_file)
     snapshot = template._snapshot()
     assert all(isinstance(plan, NodePlan) for plan in snapshot.values())
     assert all(path == plan.path for path, plan in snapshot.items())
@@ -220,7 +220,7 @@ def test_snapshot_contract_and_copied_original_attributes(base_file, no_payload_
 def test_bindings_are_explicit_fluent_and_selection_updates_are_ordered(
     base_file, no_payload_reads
 ):
-    template = create_template(base_file)
+    template = create_recipe(base_file)
     target = template["/entry/data"]
 
     def callback(source):
@@ -261,7 +261,7 @@ def test_bindings_are_explicit_fluent_and_selection_updates_are_ordered(
 
 
 def test_attributes_are_literal_unless_explicitly_bound(base_file, no_payload_reads):
-    template = create_template(base_file)
+    template = create_recipe(base_file)
     target = template["/entry/data"]
     attrs = target.attrs
     assert "units" in attrs
@@ -317,7 +317,7 @@ def test_retained_object_text_attribute_arrays(
         return value
 
     monkeypatch.setattr(h5py.AttributeManager, "__getitem__", untagged_getitem)
-    template = create_template(path)
+    template = create_recipe(path)
     binding = template._snapshot()["/"].attributes["labels"]
     assert binding.kind == "literal"
     assert binding.value.dtype.kind == "O"
@@ -344,7 +344,7 @@ def test_retained_object_text_attribute_arrays(
 def test_literal_object_text_arrays_preserve_values_and_infer_utf8(
     labels, no_payload_reads
 ):
-    template = create_empty_template()
+    template = create_empty_recipe()
     original_dtype = labels.dtype
     template.attrs["labels"] = labels
     template.add_dataset("/labels", value=labels).set_value(labels)
@@ -379,7 +379,7 @@ def test_literal_object_text_arrays_preserve_values_and_infer_utf8(
     ],
 )
 def test_object_arrays_are_not_implicitly_coerced_to_text(labels, no_payload_reads):
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.attrs["labels"] = labels
     template.add_dataset("/labels", value=labels)
     report = template.validate()
@@ -388,7 +388,7 @@ def test_object_arrays_are_not_implicitly_coerced_to_text(labels, no_payload_rea
 
 
 def test_explicit_creation_keys_remain_available_to_writer(base_file, no_payload_reads):
-    template = create_template(base_file)
+    template = create_recipe(base_file)
     inherited = template._snapshot()["/entry/data"]
     assert template._objects[inherited.object_key].explicit_creation == set()
     template["/entry/data"].copy_from("/source/data", dtype="float32", chunks=(2, 3))
@@ -416,7 +416,7 @@ def test_additions_deletions_parent_conflicts_and_original_file_unchanged(
     base_file, no_payload_reads
 ):
     original = base_file.read_bytes()
-    template = create_template(base_file)
+    template = create_recipe(base_file)
     del template["/entry/fixed"]
     template.add_group("/entry/analysis", nx_class="NXcollection")
     template.add_dataset("/entry/analysis/value", value=42.0, dtype="float32")
@@ -443,7 +443,7 @@ def test_additions_deletions_parent_conflicts_and_original_file_unchanged(
 
 
 def test_retained_sizes_aliases_and_unknown_threshold(base_file, no_payload_reads):
-    template = create_template(base_file)
+    template = create_recipe(base_file)
     records = {r.path: r for r in template.retained_datasets()}
     assert len(records) == 4
     data = records["/entry/data"]
@@ -451,9 +451,8 @@ def test_retained_sizes_aliases_and_unknown_threshold(base_file, no_payload_read
     assert data.storage_bytes == data.logical_bytes
     assert data.aliases == ("/other/alias",)
     assert not data.partial
-    assert data.base_file == base_file
     assert data.origin_file == base_file
-    assert data.base_path == data.origin_path == "/entry/data"
+    assert data.origin_path == "/entry/data"
     assert data.shape == (4, 3)
     assert data.dtype == np.dtype("int64")
     unknown = template.retained_datasets(min_bytes=10**12)
@@ -467,7 +466,7 @@ def test_retained_sizes_aliases_and_unknown_threshold(base_file, no_payload_read
 def test_retention_reflects_cleanup_moves_partial_updates_and_replacements(
     base_file, no_payload_reads
 ):
-    template = create_template(base_file)
+    template = create_recipe(base_file)
     template["/entry/data"].set_value(99, selection=(0, 0))
     records = template.retained_datasets()
     assert records[0].partial
@@ -478,7 +477,7 @@ def test_retention_reflects_cleanup_moves_partial_updates_and_replacements(
     assert data.partial
     template.move("/other/alias", "/other/moved", repair_links=True)
     data = next(r for r in template.retained_datasets() if r.path == "/other/moved")
-    assert data.base_path == "/entry/data"
+    assert data.origin_path == "/entry/data"
     template["/other/moved"].set_from(lambda source: pytest.fail("not executed"))
     del template["/entry/fixed"]
     del template["/entry/title"]
@@ -488,7 +487,7 @@ def test_retention_reflects_cleanup_moves_partial_updates_and_replacements(
 
 
 def test_full_replacement_preserves_hard_alias_identity(base_file, no_payload_reads):
-    template = create_template(base_file)
+    template = create_recipe(base_file)
     template["/other/alias"].set_value([1, 2], dtype="uint8")
     template["/entry/data"].attrs["units"] = "new units"
     snapshot = template._snapshot()
@@ -501,13 +500,13 @@ def test_full_replacement_preserves_hard_alias_identity(base_file, no_payload_re
     assert "/entry/data" not in [r.path for r in template.retained_datasets()]
     report = template.validate()
     assert not report.errors
-    assert any("all hard-link aliases" in d.message for d in report.warnings)
+    assert any("all hard-link aliases" in d.message for d in report.info)
 
 
 def test_conflicting_alias_replacements_and_attributes_are_errors(
     base_file, no_payload_reads
 ):
-    template = create_template(base_file)
+    template = create_recipe(base_file)
     template["/entry/data"].set_value([1, 2])
     template["/other/alias"].set_value([3, 4])
     template["/entry/data"].attrs["units"] = "s"
@@ -523,7 +522,7 @@ def test_conflicting_alias_replacements_and_attributes_are_errors(
 
 
 def test_disjoint_alias_selection_updates_are_supported(base_file, no_payload_reads):
-    template = create_template(base_file)
+    template = create_recipe(base_file)
     template["/entry/data"].set_value(1, selection=(0, 0))
     template["/other/alias"].set_value(2, selection=(1, 0))
     assert not template.validate().errors
@@ -536,7 +535,7 @@ def test_disjoint_alias_selection_updates_are_supported(base_file, no_payload_re
 def test_retained_size_warnings_are_advisory_not_python_warnings(
     base_file, no_payload_reads
 ):
-    template = create_template(base_file)
+    template = create_recipe(base_file)
     report = template.validate(retained_warning_bytes=90)
     report.raise_if_errors()
     large = [d for d in report.warnings if "Large inherited" in d.message]
@@ -559,7 +558,7 @@ def test_sparse_compressed_storage_is_not_confused_with_logical_size(
         file.create_dataset(
             "large", shape=(10**9,), dtype="int64", chunks=(1000,), compression="gzip"
         )
-    template = create_template(path)
+    template = create_recipe(path)
     record = template.retained_datasets()[0]
     assert record.logical_bytes == 8 * 10**9
     assert record.storage_bytes == 0
@@ -570,7 +569,7 @@ def test_sparse_compressed_storage_is_not_confused_with_logical_size(
 
 
 def test_summary_is_opaque_bounded_and_tracks_shared_source_identity(no_payload_reads):
-    template = create_empty_template()
+    template = create_empty_recipe()
     first, separate = SourceSpec(), SourceSpec()
 
     def correction(source):
@@ -595,7 +594,7 @@ def test_summary_is_opaque_bounded_and_tracks_shared_source_identity(no_payload_
     template.add_dataset("/labelled", shape=(), dtype="int64").set_from(
         correction, description="User temperature correction"
     )
-    text = template.summary(source=object())
+    text = template.summary()
     assert "sample1:" in text
     assert "sample2:" in text
     assert text.count("sample1 result -> effective_duration") == 1
@@ -620,7 +619,7 @@ def test_summary_does_not_render_an_entire_provider_mapping(no_payload_reads):
         def __repr__(self):
             pytest.fail("must not stringify the full provider mapping")
 
-    template = create_empty_template()
+    template = create_empty_recipe()
     provider = SourceSpec(
         description=BoundedMapping((f"key{x}", x) for x in range(1000))
     )
@@ -634,7 +633,7 @@ def test_summary_does_not_render_an_entire_provider_mapping(no_payload_reads):
 def test_real_provider_descriptions_show_transforms_and_sampling_without_execution(
     no_payload_reads, monkeypatch
 ):
-    from mcstastox.NexusSource import EventColumn, EventSource, event_source
+    from mcstastox._event_source import EventColumn, EventSource, event_source
     from mcstastox.Sampling import SamplingSettings
 
     def forbidden(*args, **kwargs):
@@ -646,7 +645,7 @@ def test_real_provider_descriptions_show_transforms_and_sampling_without_executi
     events = event_source(component_name="Detector", variables=("id", "t")).sample(
         SamplingSettings(n_samples=100, seed=42)
     )
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_dataset("/ids", shape=(0,), dtype="int64").copy_from(
         events["id"].map_values({0: 100, 1: 101}, dtype="int64")
     )
@@ -672,7 +671,7 @@ def test_real_provider_descriptions_show_transforms_and_sampling_without_executi
 def test_moving_an_edited_object_does_not_create_false_alias_conflicts(
     no_payload_reads,
 ):
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_dataset("/old", value=1).attrs["units"] = "s"
     template["/old"].set_value(2)
     template.move("/old", "/new", repair_links=True)
@@ -682,7 +681,7 @@ def test_moving_an_edited_object_does_not_create_false_alias_conflicts(
 
 
 def test_result_fields_are_names_not_expressions(no_payload_reads):
-    template = create_empty_template()
+    template = create_empty_recipe()
     provider = SourceSpec()
     target = template.add_dataset("/duration", shape=(), dtype="float64")
     target.set_from_result(provider, "effective_duration * 2")
@@ -711,14 +710,14 @@ def test_preprocessing_summary_is_shared_bounded_and_metadata_only(
         )
         .sample(SamplingSettings(7, seed=1))
     )
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_dataset("/ids", shape=(0,), dtype="int64").copy_from(events["id"])
     template.add_dataset("/times", shape=(0,), dtype="float64").copy_from(events["t"])
     template.add_dataset("/duration", shape=(), dtype="float64").set_from_result(
         events, "effective_duration"
     )
     template.validate().raise_if_errors()
-    text = template.summary(source=object())
+    text = template.summary()
     assert "sample1 -> id" in text
     assert "sample1 -> t" in text
     assert "sample2" not in text
@@ -741,7 +740,7 @@ def test_preprocessing_summary_is_shared_bounded_and_metadata_only(
     ],
 )
 def test_basic_selection_shapes(base_file, no_payload_reads, selection, value):
-    template = create_template(base_file)
+    template = create_recipe(base_file)
     template["/entry/data"].set_value(value, selection=selection)
     template.validate().raise_if_errors()
 
@@ -760,7 +759,7 @@ def test_basic_selection_shapes(base_file, no_payload_reads, selection, value):
 def test_invalid_selections_are_diagnostics(
     base_file, no_payload_reads, selection, value, message
 ):
-    template = create_template(base_file)
+    template = create_recipe(base_file)
     template["/entry/data"].set_value(value, selection=selection)
     assert any(message in d.message for d in template.validate().errors)
 
@@ -782,7 +781,7 @@ def test_dynamic_whole_binding_defers_selected_shape_checks(
     def forbidden(*args):
         pytest.fail("template validation must not execute deferred bindings")
 
-    template = create_empty_template()
+    template = create_empty_recipe()
     target = template.add_dataset("/dynamic", **creation)
     if kind == "callback":
         target.set_from(forbidden)
@@ -800,7 +799,7 @@ def test_dynamic_whole_binding_defers_selected_shape_checks(
     assert len(plan.bindings) == 4
     assert plan.bindings[1].selection == 0
     template.validate().raise_if_errors()
-    assert "error /dynamic" not in template.summary(source=object())
+    assert "error /dynamic" not in template.summary()
 
 
 @pytest.mark.parametrize(
@@ -821,14 +820,14 @@ def test_dynamic_whole_binding_still_validates_selection_syntax(
     def forbidden(source):
         pytest.fail("template validation must not execute callbacks")
 
-    template = create_empty_template()
+    template = create_empty_recipe()
     target = template.add_dataset("/dynamic").set_from(forbidden)
     target.set_value(1, selection=selection)
     assert any(message in d.message for d in template.validate().errors)
 
 
 def test_dynamic_whole_binding_still_validates_literal_dtype(no_payload_reads):
-    template = create_empty_template()
+    template = create_empty_recipe()
     target = template.add_dataset("/dynamic", shape=(0,), dtype="uint8")
     target.copy_from("/entry1/data").set_value(256, selection=0)
     assert any("overflows" in d.message for d in template.validate().errors)
@@ -847,7 +846,7 @@ def test_literal_whole_replacement_restores_strict_selection_validation(
     def forbidden(source):
         pytest.fail("superseded callbacks must not be executed")
 
-    template = create_empty_template()
+    template = create_empty_recipe()
     target = template.add_dataset("/known").set_from(forbidden)
     target.set_value(np.zeros((2, 3), dtype="int64"))
     target.set_value(value, selection=selection)
@@ -858,7 +857,7 @@ def test_literal_whole_replacement_restores_strict_selection_validation(
 def test_selection_without_dynamic_whole_still_requires_valid_shape(
     shape, no_payload_reads
 ):
-    template = create_empty_template()
+    template = create_empty_recipe()
     target = template.add_dataset("/known", shape=shape, dtype="int64")
     target.set_value(1, selection=0)
     message = "known destination shape" if shape is None else "out of bounds"
@@ -866,7 +865,7 @@ def test_selection_without_dynamic_whole_still_requires_valid_shape(
 
 
 def test_scalar_and_length_one_strings_stay_distinct(base_file, no_payload_reads):
-    template = create_template(base_file)
+    template = create_recipe(base_file)
     template["/entry/title"].set_value("a much longer title")
     template["/entry/fixed"].set_value("new", selection=0)
     snapshot = template._snapshot()
@@ -882,7 +881,7 @@ def test_scalar_and_length_one_strings_stay_distinct(base_file, no_payload_reads
 
 
 def test_fixed_width_string_truncation_is_rejected(base_file, no_payload_reads):
-    template = create_template(base_file)
+    template = create_recipe(base_file)
     template["/entry/fixed"].set_value("too long", selection=0)
     assert any("truncate" in d.message for d in template.validate().errors)
     template["/entry/fixed"].set_value(["long replacement"])
@@ -953,7 +952,7 @@ def test_literal_selection_does_not_reinfer_utf8_dtype(utf8_template):
 
 
 def test_whole_literal_replacement_preserves_explicitly_created_utf8(no_payload_reads):
-    template = create_empty_template()
+    template = create_empty_recipe()
     target = template.add_dataset(
         "/text", shape=(1,), dtype=h5py.string_dtype("utf-8", 3)
     )
@@ -973,7 +972,7 @@ def test_whole_literal_numeric_replacement_does_not_keep_text_dtype(utf8_templat
 
 
 def test_utf8_literals_and_embedded_nul_validation(no_payload_reads):
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_dataset("/text", value="\u03bcs")
     template.validate().raise_if_errors()
     template["/text"].set_value("bad\0text")
@@ -995,7 +994,7 @@ def test_utf8_literals_and_embedded_nul_validation(no_payload_reads):
     ],
 )
 def test_unsafe_literal_casts_are_rejected(value, dtype, message, no_payload_reads):
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_dataset("/value", value=value, dtype=dtype)
     assert any(message in d.message for d in template.validate().errors)
 
@@ -1004,10 +1003,10 @@ def test_selection_float_precision_requires_explicit_dtype(tmp_path, no_payload_
     path = tmp_path / "float.nxs"
     with h5py.File(path, "w") as file:
         file.create_dataset("value", shape=(1,), dtype="float32")
-    template = create_template(path)
+    template = create_recipe(path)
     template["/value"].set_value(1.25, selection=0)
     assert any("unsafe implicit cast" in d.message for d in template.validate().errors)
-    template = create_template(path)
+    template = create_recipe(path)
     template["/value"].set_value(1.25, selection=0, dtype="float32")
     template.validate().raise_if_errors()
 
@@ -1029,7 +1028,7 @@ def test_compatible_creation_properties_are_preserved_and_incompatible_ones_bloc
             fletcher32=True,
             fillvalue=-1,
         )
-    template = create_template(path)
+    template = create_recipe(path)
     spec = template._snapshot()["/value"].creation
     assert spec["chunks"] == (5, 2)
     assert spec["compression"] == "gzip"
@@ -1062,7 +1061,7 @@ def test_retained_top_level_array_dtype_is_blocked_until_removed_or_replaced(
         dataset = file.create_dataset("array", shape=(3,), dtype=dtype)
         dataset.attrs["units"] = "counts"
         file["alias"] = dataset
-    template = create_template(path)
+    template = create_recipe(path)
     report = template.validate()
     assert any("top-level array" in d.message.lower() for d in report.errors)
     retained = template.retained_datasets()[0]
@@ -1097,7 +1096,7 @@ def test_retained_top_level_array_dtype_is_blocked_until_removed_or_replaced(
 def test_explicit_top_level_array_output_dtype_is_unsupported(
     binding, no_payload_reads
 ):
-    template = create_empty_template()
+    template = create_empty_recipe()
     dtype = np.dtype(("int16", (2,)))
     target = template.add_dataset("/array", shape=(3,), dtype=dtype)
     if binding == "literal":
@@ -1117,7 +1116,7 @@ def test_compound_dtype_array_fields_are_not_top_level_array_types(
     dtype = np.dtype([("coordinates", "int16", (2,)), ("weight", "float64")])
     with h5py.File(path, "w") as file:
         file.create_dataset("compound", shape=(3,), dtype=dtype)
-    template = create_template(path)
+    template = create_recipe(path)
     template.validate().raise_if_errors()
     assert template.retained_datasets()[0].dtype == dtype
 
@@ -1136,7 +1135,7 @@ def test_retained_reference_payloads_and_attributes_fail_safely(
             shape=(1,),
             dtype=np.dtype([("value", "i4"), ("ref", h5py.ref_dtype)]),
         )
-    template = create_template(path)
+    template = create_recipe(path)
     report = template.validate()
     assert any("reference dtype" in d.message for d in report.errors)
     assert any(d.path == "/refs@object_ref" for d in report.errors)
@@ -1159,7 +1158,7 @@ def test_dynamic_replacement_does_not_reuse_unsafe_reference_dtype(
     path = tmp_path / "references.nxs"
     with h5py.File(path, "w") as file:
         file.create_dataset("refs", shape=(1,), dtype=h5py.regionref_dtype)
-    template = create_template(path)
+    template = create_recipe(path)
     template["/refs"].copy_from("/source/numeric")
     assert "dtype" not in template._snapshot()["/refs"].creation
     assert template.retained_datasets() == []
@@ -1177,7 +1176,7 @@ def test_nonstring_vlen_sizes_are_unknown_and_replacement_is_supported(
         file.create_dataset(
             "ragged", shape=(2,), dtype=h5py.vlen_dtype(np.dtype("int32"))
         )
-    template = create_template(path)
+    template = create_recipe(path)
     assert template.retained_datasets(min_bytes=10**12)[0].logical_bytes is None
     assert any(
         "variable-length output dtypes" in d.message for d in template.validate().errors
@@ -1193,7 +1192,7 @@ def test_incompatible_inherited_fillvalue_is_reset_and_reported(
     path = tmp_path / "fill.nxs"
     with h5py.File(path, "w") as file:
         file.create_dataset("text", shape=(), dtype="S5", fillvalue=b"old")
-    template = create_template(path)
+    template = create_recipe(path)
     template["/text"].set_value(42)
     assert "fillvalue" not in template._snapshot()["/text"].creation
     report = template.validate()
@@ -1230,7 +1229,7 @@ def test_virtual_and_external_storage_are_audited_without_opening_targets(
         return real_file(filename, mode, **kwargs)
 
     monkeypatch.setattr(h5py, "File", guarded_open)
-    template = create_template(path)
+    template = create_recipe(path)
     records = template.retained_datasets(min_bytes=10**12)
     assert {r.path for r in records} == {"/external", "/virtual"}
     assert all(r.logical_bytes is None and r.storage_bytes is None for r in records)
@@ -1248,7 +1247,7 @@ def test_virtual_and_external_storage_are_audited_without_opening_targets(
 
 
 def test_relative_external_links_block_unsafe_relocation(no_payload_reads):
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.create_link("/external", h5py.ExternalLink("relative.nxs", "/entry"))
     assert any(
         "Relative external links" in d.message for d in template.validate().errors
@@ -1277,7 +1276,7 @@ def test_move_repairs_absolute_relative_soft_links_and_nexus_target_attributes(
         file["old/inside"] = h5py.SoftLink("data")
         file["old/outside"] = h5py.SoftLink("../outside")
     original = path.read_bytes()
-    template = create_template(path)
+    template = create_recipe(path)
     moved = template.move("/old", "/destination/new", repair_links=True)
     assert moved.path == "/destination/new"
     snapshot = template._snapshot()
@@ -1293,7 +1292,7 @@ def test_move_repairs_absolute_relative_soft_links_and_nexus_target_attributes(
         snapshot["/target_array"].attributes["target"].value, ["/destination/new/data"]
     )
     assert any(
-        r.path == "/destination/new/data" and r.base_path == "/old/data"
+        r.path == "/destination/new/data" and r.origin_path == "/old/data"
         for r in template.retained_datasets()
     )
     template.validate().raise_if_errors()
@@ -1302,11 +1301,11 @@ def test_move_repairs_absolute_relative_soft_links_and_nexus_target_attributes(
 
 
 def test_standalone_link_repair_and_unrepaired_move_diagnostics(no_payload_reads):
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_dataset("/old", value=1)
     template.create_link("/link", h5py.SoftLink("/old"))
     template.move("/old", "/new")
-    assert any("without link repair" in d.message for d in template.validate().warnings)
+    assert any("without link repair" in d.message for d in template.validate().info)
     assert any(
         "Unresolved soft link" in d.message for d in template.validate().warnings
     )
@@ -1320,7 +1319,7 @@ def test_standalone_link_repair_and_unrepaired_move_diagnostics(no_payload_reads
 def test_deleting_a_nexus_target_is_diagnosed_without_rewriting_arbitrary_attrs(
     no_payload_reads,
 ):
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_dataset("/data", value=1)
     metadata = template.add_group("/metadata", nx_class=None)
     metadata.attrs["target"] = "/data"
@@ -1336,7 +1335,7 @@ def test_deleting_a_nexus_target_is_diagnosed_without_rewriting_arbitrary_attrs(
 def test_hard_group_aliases_share_descendants_and_audit_identity(
     base_file, no_payload_reads
 ):
-    template = create_template(base_file)
+    template = create_recipe(base_file)
     template.create_link("/entry_alias", "/entry")
     template["/entry_alias"].add_dataset("added", value=1)
     snapshot = template._snapshot()
@@ -1347,7 +1346,7 @@ def test_hard_group_aliases_share_descendants_and_audit_identity(
     record = next(r for r in template.retained_datasets() if r.path == "/entry/data")
     assert record.aliases == ("/entry_alias/data", "/other/alias")
     assert len(template.retained_datasets()) == 4
-    assert any("aliases" in d.message for d in template.validate().warnings)
+    assert any("aliases" in d.message for d in template.validate().info)
     with pytest.raises(ValueError, match="cycle"):
         template.create_link("/entry/cycle", "/entry")
     with pytest.raises(ValueError, match="descendant"):
@@ -1361,7 +1360,7 @@ def test_existing_group_cycles_terminate_and_block_validation(
     with h5py.File(path, "w") as file:
         group = file.create_group("group")
         group["cycle"] = group
-    template = create_template(path)
+    template = create_recipe(path)
     assert set(template._snapshot()) == {"/", "/group", "/group/cycle"}
     assert any(
         "Cyclic hard-linked groups" in d.message for d in template.validate().errors
@@ -1370,7 +1369,7 @@ def test_existing_group_cycles_terminate_and_block_validation(
 
 
 def test_unresolvable_relative_links_in_moves_are_explicitly_blocked(no_payload_reads):
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_group("/old", nx_class=None)
     template.add_group("/destination", nx_class=None)
     template.create_link("/old/broken", h5py.SoftLink("../missing"))
@@ -1383,7 +1382,7 @@ def test_unresolvable_relative_links_in_moves_are_explicitly_blocked(no_payload_
 def test_relative_soft_link_repairs_do_not_silently_change_group_alias_targets(
     no_payload_reads,
 ):
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_group("/old", nx_class=None)
     template.add_group("/deep", nx_class=None)
     template.add_dataset("/outside", value=1)
@@ -1401,7 +1400,7 @@ def test_relative_soft_link_repairs_do_not_silently_change_group_alias_targets(
 
 
 def test_unsupported_target_array_repairs_can_be_resolved_explicitly(no_payload_reads):
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_dataset("/old", value=1)
     template.add_group("/metadata", nx_class=None).attrs["target"] = np.array(
         ["/old", "/old"]
@@ -1417,7 +1416,7 @@ def test_unsupported_target_array_repairs_can_be_resolved_explicitly(no_payload_
 def test_moves_through_shared_parent_group_aliases_are_explicitly_blocked(
     no_payload_reads,
 ):
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_group("/parent", nx_class=None)
     template.add_group("/destination", nx_class=None)
     template.add_dataset("/parent/value", value=1)
@@ -1432,7 +1431,7 @@ def test_moves_through_shared_parent_group_aliases_are_explicitly_blocked(
 @pytest.mark.parametrize("path", ["relative", "/bad/../path", "/bad\0path"])
 def test_invalid_output_paths_are_rejected(path):
     with pytest.raises(ValueError, match="root-absolute"):
-        create_empty_template().add_group(path, nx_class=None)
+        create_empty_recipe().add_group(path, nx_class=None)
 
 
 def test_validation_report_contract_and_missing_base(tmp_path):
@@ -1444,9 +1443,9 @@ def test_validation_report_contract_and_missing_base(tmp_path):
     with pytest.raises(ValueError, match="/entry: not valid"):
         report.raise_if_errors()
     ValidationReport((warning,)).raise_if_errors()
-    template = create_template(tmp_path / "missing.nxs")
+    template = create_recipe(tmp_path / "missing.nxs")
     assert any(
-        "Cannot inspect template metadata" in d.message
+        "Cannot inspect recipe metadata" in d.message
         for d in template.validate().errors
     )
     assert "error /:" in template.summary()
@@ -1454,7 +1453,7 @@ def test_validation_report_contract_and_missing_base(tmp_path):
 
 @pytest.mark.parametrize("value", [-1, True, 1.2])
 def test_invalid_thresholds_and_limits_are_rejected(value):
-    template = create_empty_template()
+    template = create_empty_recipe()
     with pytest.raises(ValueError, match="min_bytes"):
         template.retained_datasets(min_bytes=value)
     with pytest.raises(ValueError, match="retained_warning_bytes"):
@@ -1464,7 +1463,7 @@ def test_invalid_thresholds_and_limits_are_rejected(value):
 
 
 def test_validate_rejects_source_and_positional_threshold():
-    template = create_empty_template()
+    template = create_empty_recipe()
     with pytest.raises(TypeError):
         template.validate(source=object())
     with pytest.raises(TypeError):
@@ -1472,7 +1471,7 @@ def test_validate_rejects_source_and_positional_threshold():
 
 
 def test_creation_and_binding_input_errors():
-    template = create_empty_template()
+    template = create_empty_recipe()
     with pytest.raises(TypeError, match="unknown dataset creation"):
         template.add_dataset("/invalid", value=1, made_up=True)
     assert "/invalid" not in template
@@ -1493,7 +1492,7 @@ def test_creation_and_binding_input_errors():
 
 
 def test_live_hdf5_objects_cannot_be_used_as_lazy_literals(base_file, no_payload_reads):
-    template = create_empty_template()
+    template = create_empty_recipe()
     with h5py.File(base_file, "r") as file:
         with pytest.raises(TypeError, match="live HDF5 objects"):
             template.add_dataset("/bad", value=file["/entry/data"])
@@ -1517,10 +1516,49 @@ def test_unsupported_named_datatypes_are_diagnosed_and_can_be_removed(
     path = tmp_path / "named-type.nxs"
     with h5py.File(path, "w") as file:
         file["named_type"] = np.dtype("int32")
-    template = create_template(path)
+    template = create_recipe(path)
     assert any(
         "Unsupported HDF5 object Datatype at /named_type" in d.message
         for d in template.validate().errors
     )
     del template["/named_type"]
     template.validate().raise_if_errors()
+
+
+def test_aliases_lists_other_hard_link_paths(base_file):
+    recipe = create_recipe(base_file)
+    assert recipe.aliases("/entry/data") == ("/other/alias",)
+    assert recipe["/other/alias"].aliases == ("/entry/data",)
+    assert recipe.aliases("/entry") == ()
+    with pytest.raises(KeyError):
+        recipe.aliases("/missing")
+
+
+def test_group_and_recipe_add_dataset_share_signature():
+    recipe = create_empty_recipe()
+    entry = recipe.add_group("/entry", nx_class="NXentry")
+    entry.add_dataset("title", "positional value")
+    recipe.add_dataset("/entry/name", "other value", units="")
+    snapshot = recipe._snapshot()
+    assert snapshot["/entry/title"].bindings[0].value == "positional value"
+    assert snapshot["/entry/name"].attributes["units"].value == ""
+
+
+def test_declared_dtype_is_kept_for_literal_values(tmp_path):
+    import mcstastox
+
+    recipe = create_empty_recipe()
+    recipe.add_dataset("/widened", dtype="int64").set_value(
+        np.array([1, 2, 3], dtype="int16")
+    )
+    recipe.add_dataset("/overridden", dtype="float32").set_value(
+        [1, 2], dtype="float64"
+    )
+    recipe.add_dataset("/overflow", dtype="int8").set_value([1000])
+    with pytest.raises(ValueError, match="overflow"):
+        recipe.validate().raise_if_errors()
+    del recipe["/overflow"]
+    mcstastox.write_nexus(recipe, tmp_path / "out.nxs")
+    with h5py.File(tmp_path / "out.nxs", "r") as file:
+        assert file["widened"].dtype == np.dtype("int64")
+        assert file["overridden"].dtype == np.dtype("float64")

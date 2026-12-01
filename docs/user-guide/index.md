@@ -14,4 +14,5 @@ custom_nexus_concepts
 custom_nexus_quickstart
 custom_nexus
 custom_nexus_demo.ipynb
+custom_nexus_limits
 ```

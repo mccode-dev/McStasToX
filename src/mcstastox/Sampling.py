@@ -43,16 +43,24 @@ def _sample_positive_binomial(
 
 @dataclass(frozen=True)
 class SamplingSettings:
-    """Settings for converting weighted events to normal events.
+    """Settings for converting weighted events to unit-weight events.
 
-    Sampling uses weighted reservoir sampling with replacement. This means
-    that every sampled event has unit weight and that an input event may occur
-    more than once in the result.
+    Sampling uses weighted reservoir sampling with replacement. Every sampled
+    event has unit weight, and an input event may occur more than once in the
+    result. The whole sample is kept in memory.
 
-    :param n_samples: Number of normal events to produce
-    :param seed: Optional seed for reproducible sampling
-    :param ordered: If True, return sampled events in input stream order
-    :param weight_key: Name of the input event array containing the weights
+    Parameters
+    ----------
+    n_samples:
+        Number of unit-weight events to produce.
+    seed:
+        Seed for reproducible sampling. The same seed gives the same events
+        for the same input file, settings and read batch size.
+    ordered:
+        Return the sampled events in the order they were read, instead of in
+        random order. This is not time order.
+    weight_key:
+        Name of the event variable holding the weights.
     """
 
     n_samples: int

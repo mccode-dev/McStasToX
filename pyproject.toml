@@ -62,6 +62,7 @@ docs = [
     "sphinx-autodoc-typehints",
     "sphinx-copybutton",
     "sphinx-design",
+    "sphinxcontrib-mermaid",
 ]
 
 [project.urls]

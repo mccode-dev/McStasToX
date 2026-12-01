@@ -17,7 +17,7 @@ from mcstastox import (
     EventTransform,
     SamplingSettings,
     SourceContext,
-    create_empty_template,
+    create_empty_recipe,
     event_source,
     write_nexus,
 )
@@ -72,7 +72,7 @@ def source_file(tmp_path):
 @pytest.fixture
 def sampler_calls(monkeypatch):
     sampling = importlib.import_module("mcstastox.Sampling")
-    writer = importlib.import_module("mcstastox.NexusWrite")
+    writer = importlib.import_module("mcstastox._writer")
     original = sampling.sample_event_chunks
     calls = []
 
@@ -265,7 +265,7 @@ def test_branch_and_chain_share_one_execution_per_output_batch(
         description="Chained score",
     )
     converted = chain["tof"].convert_units("s", "ms").scale(2).offset(3)
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_group("/entry", nx_class=None).add_group("events", nx_class=None)
     template.add_group("/analysis", nx_class=None).add_group("far", nx_class=None)
     template.add_dataset("/entry/events/pixel").copy_from(left["pixel"])
@@ -432,7 +432,7 @@ def test_preprocessing_composes_with_post_sampling_multivariable_transforms(
         schema={"id": "int64", "tof": "float64", "w": "float64"},
         description="Accepted voxel correction",
     )
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_dataset("/table").copy_from(projected, columns=("w", "tof", "id"))
     template.add_dataset("/id").copy_from(projected["id"])
     template.add_dataset("/tof").copy_from(projected["tof"].convert_units("s", "ms"))
@@ -500,7 +500,7 @@ def test_empty_outputs_use_declared_schemas_without_callback_probes(
     chain = projected.transform(
         _forbidden, inputs=("pixel",), schema={"score": "int64"}
     )
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_dataset("/id").copy_from(projected["pixel"])
     template.add_dataset("/tof").copy_from(projected["tof"])
     template.add_dataset("/table").copy_from(projected, columns=("tof", "pixel"))
@@ -556,7 +556,7 @@ def test_fresh_writes_are_bounded_and_independent_of_write_batch_size(
         inputs=("id", "t", "x", "y"),
         schema={"id": "int32", "corrected": "float64"},
     )
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_dataset("/id").copy_from(projected["id"])
     template.add_dataset("/table").copy_from(projected, columns=("corrected", "id"))
     before = template.summary()
@@ -640,7 +640,7 @@ def test_unsampled_transform_streams_without_collecting_future_input(
     projected = root.transform(
         derive, inputs=("id", "x", "t"), schema={"pixel": "int64", "t": "float64"}
     )
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_dataset("/pixel").copy_from(projected["pixel"])
     template.add_dataset("/time").copy_from(projected["t"])
     report = write_nexus(
@@ -679,7 +679,7 @@ def test_summary_and_validation_are_metadata_only_and_share_root_sample_labels(
     branch = projected.transform(
         _forbidden, inputs=("pixel",), schema={"other": "int64"}
     )
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_dataset("/raw_time").copy_from(root["t"])
     template.add_dataset("/pixel").copy_from(
         projected["pixel"].map(_forbidden, dtype="int64")
@@ -691,7 +691,7 @@ def test_summary_and_validation_are_metadata_only_and_share_root_sample_labels(
     template.add_dataset("/title").set_from(_forbidden, description="Source callback")
     template.attrs["source_attribute"].set_from(_forbidden)
     template.attrs["result_attribute"].set_from_result(branch, _forbidden)
-    with SourceContext(source_file) as context:
+    with SourceContext(source_file):
         for name in ("__getitem__", "__array__", "read_direct"):
             monkeypatch.setattr(h5py.Dataset, name, _forbidden)
         for name in ("iter_chunks", "schema", "raw_schema", "row_count"):
@@ -699,12 +699,12 @@ def test_summary_and_validation_are_metadata_only_and_share_root_sample_labels(
         monkeypatch.setattr(EventTransform, "apply", _forbidden)
         monkeypatch.setattr(EventColumn, "apply", _forbidden)
         monkeypatch.setattr(
-            importlib.import_module("mcstastox.NexusWrite"),
+            importlib.import_module("mcstastox._writer"),
             "sample_event_chunks",
             _forbidden,
         )
         template.validate().raise_if_errors()
-        text = template.summary(source=context)
+        text = template.summary()
         assert [
             line.split(":", 1)[0]
             for line in text.splitlines()
@@ -727,7 +727,7 @@ def test_summary_and_validation_are_metadata_only_and_share_root_sample_labels(
         assert "0x" not in text
         assert "EventTransform" in repr(chain)
         assert "EventColumn" in repr(chain["score"])
-        bounded = template.summary(source=object(), limit=2)
+        bounded = template.summary(limit=2)
         assert "more nodes" in bounded
         assert len(bounded) < 3000
 
@@ -746,7 +746,7 @@ def test_result_only_transform_alias_uses_root_statistics_without_projection(
         selected.append(result)
         return result.n_written
 
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_dataset("/count").set_from_result(alias, count)
     template.attrs["count"].set_from_result(root, count)
     output = tmp_path / "statistics.nxs"
@@ -999,7 +999,7 @@ def test_invalid_callback_results_fail_atomically_even_for_unselected_outputs(
     projected = root.transform(
         lambda chunk: result, inputs=("id",), schema={"u": dtype, "v": "int64"}
     )
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_dataset("/raw").copy_from(root["id"])
     template.add_dataset("/projected").copy_from(projected["v"])
     output = tmp_path / "invalid.nxs"
@@ -1042,7 +1042,7 @@ def test_sampled_weight_outputs_cannot_be_reintroduced_with_nonunit_values(
     projected = root.transform(
         change_weight, inputs=("id",), schema={"id": "int64", weight_key: "float64"}
     )
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_dataset("/id").copy_from(projected["id"])
     output = tmp_path / "bad-weight.nxs"
     siblings = set(tmp_path.iterdir())
@@ -1094,7 +1094,7 @@ def test_sampled_unit_weight_outputs_and_identity_column_operations_are_allowed(
         inputs=("id",),
         schema={"id": "int64", "w": "int8"},
     )
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_dataset("/weights").copy_from(
         projected["w"].scale(1).offset(0).convert_units("s", "s", dtype="int16")
     )
@@ -1154,7 +1154,7 @@ def test_mixed_integer_tables_preserve_ids_before_homogeneous_assembly(
     events = getattr(root, stage)(
         prepare, schema={"pixel": "uint64", "signed": "int64"}, **kwargs
     )
-    template = create_empty_template()
+    template = create_empty_recipe()
     template.add_dataset("/pixel").copy_from(events["pixel"])
     template.add_dataset("/table").copy_from(
         events, columns=("pixel", "signed"), dtype="uint64"

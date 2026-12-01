@@ -13,16 +13,17 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import h5py
 import numpy as np
 
-from .NexusSource import (
+from ._event_source import (
     ChunkOperation,
     EventColumn,
     EventSource,
@@ -30,10 +31,10 @@ from .NexusSource import (
     SourceContext,
     _checked_cast,
 )
-from .NexusTemplate import (
+from ._recipe import (
     Binding,
     Diagnostic,
-    NexusTemplate,
+    NexusRecipe,
     NodePlan,
     RetainedDataset,
     _dtype_has,
@@ -47,7 +48,30 @@ from .Sampling import sample_event_chunks
 
 @dataclass(frozen=True)
 class SourceResult:
-    """Statistics for one shared source execution, not one destination column."""
+    """Statistics for one event-source execution during a write.
+
+    Every destination bound to the same source shares one record. Bind these
+    values into the output with :meth:`NodeProxy.set_from_result`.
+
+    Attributes
+    ----------
+    n_written:
+        Number of event rows written for this source.
+    n_selected:
+        Number of sampled events; ``None`` without sampling.
+    total_weight:
+        Sum of the accepted (post-preprocessing) weights seen by the sampler;
+        ``None`` without sampling.
+    total_weight_variance:
+        Sum of the squared accepted weights; ``None`` without sampling.
+    effective_duration:
+        ``n_selected / total_weight``. When the weights are count rates in
+        1/s this is the measuring time, in seconds, that the sample
+        represents. ``None`` without sampling or when no weight is positive.
+    effective_duration_variance:
+        Variance of ``effective_duration`` propagated from
+        ``total_weight_variance``; ``None`` when the duration is ``None``.
+    """
 
     n_written: int
     n_selected: int | None = None
@@ -59,6 +83,22 @@ class SourceResult:
 
 @dataclass(frozen=True)
 class DestinationResult:
+    """What was written to one event-backed output dataset.
+
+    Attributes
+    ----------
+    shape, dtype:
+        Shape and dtype of the written dataset.
+    n_written:
+        Number of rows written.
+    source:
+        Root :class:`EventSource` that supplied the rows.
+    transformations:
+        Human-readable descriptions of the column operations applied.
+    chunk_operations:
+        The :class:`ChunkOperation` transforms applied after sampling, in order.
+    """
+
     shape: tuple[int, ...]
     dtype: np.dtype
     n_written: int
@@ -69,25 +109,92 @@ class DestinationResult:
 
 @dataclass(frozen=True)
 class ProgressUpdate:
-    """Coarse execution progress; rows and totals may be unavailable."""
+    """A coarse progress message passed to the ``progress`` callback.
+
+    Attributes
+    ----------
+    phase:
+        Stage of the write: ``"preflight"``, ``"copy"``, ``"sample"``,
+        ``"write"``, ``"validate"`` or ``"finalize"``.
+    path:
+        Output dataset being written, when the phase concerns one dataset.
+    rows:
+        Rows written so far in this phase. Updates are coarse and are not
+        percentages; ``0`` means the count is not yet known.
+    """
 
     phase: str
     path: str | None = None
     rows: int = 0
-    total: int | None = None
 
 
-@dataclass(repr=False)
+def _root_source(provider: Any) -> Any:
+    """Return the root EventSource behind a source, transform or column."""
+    return getattr(provider, "execution_source", provider)
+
+
+class ProviderMapping(Mapping[Any, Any]):
+    """Read-only mapping from an event source to its per-write record.
+
+    Keys are root :class:`EventSource` objects, but lookups also accept any
+    :class:`EventTransform` or :class:`EventColumn` derived from that source,
+    so ``report.sources[events["id"]]`` finds the record for ``events``.
+    """
+
+    def __init__(self, data: Mapping[EventSource, Any] = ()) -> None:
+        self._data = dict(data)
+
+    def __getitem__(self, provider: Any) -> Any:
+        return self._data[_root_source(provider)]
+
+    def __contains__(self, provider: object) -> bool:
+        return _root_source(provider) in self._data
+
+    def __iter__(self) -> Iterator[EventSource]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __repr__(self) -> str:
+        return f"ProviderMapping({len(self._data)} sources)"
+
+
+@dataclass(frozen=True, repr=False)
 class WriteReport:
+    """Summary of a completed :func:`write_nexus` call.
+
+    Attributes
+    ----------
+    output:
+        Absolute path of the published file.
+    sources:
+        One :class:`SourceResult` per executed event source. Look up with the
+        source, or with any transform or column derived from it.
+    destinations:
+        One :class:`DestinationResult` per output dataset written from events,
+        keyed by output path (hard-link aliases share one record).
+    diagnostics:
+        Warnings and notes collected from validation and writing.
+    retained_datasets:
+        Datasets copied unchanged from the template file, as from
+        :meth:`NexusRecipe.retained_datasets`.
+    link_repairs:
+        ``(old_path, new_path)`` pairs repaired by :meth:`NexusRecipe.move`
+        or :meth:`NexusRecipe.repair_links`.
+    preprocessing:
+        The preprocessing stages applied to each source, in order.
+    """
+
     output: Path
-    sources: dict[EventSource, SourceResult] = field(default_factory=dict)
-    destinations: dict[str, DestinationResult] = field(default_factory=dict)
+    sources: ProviderMapping = field(default_factory=ProviderMapping)
+    destinations: Mapping[str, DestinationResult] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
     diagnostics: tuple[Diagnostic, ...] = ()
     retained_datasets: tuple[RetainedDataset, ...] = ()
     link_repairs: tuple[tuple[str, str], ...] = ()
-    preprocessing: dict[EventSource, tuple[ChunkOperation, ...]] = field(
-        default_factory=dict
-    )
+    preprocessing: ProviderMapping = field(default_factory=ProviderMapping)
 
     def __repr__(self) -> str:
         return (
@@ -299,7 +406,7 @@ def _same_file(left: Path, right: Path) -> bool:
 
 
 def write_nexus(
-    template: NexusTemplate,
+    recipe: NexusRecipe,
     output: str | os.PathLike[str],
     *,
     source: Any = None,
@@ -310,19 +417,56 @@ def write_nexus(
     validators: Any = (),
     progress: Callable[[ProgressUpdate], None] | None = None,
 ) -> WriteReport:
-    """Write a recipe atomically; existing outputs require explicit permission.
+    """Write a NeXus file from a recipe.
 
-    Ordinary HDF5 copies bound each tiled transfer by the batch size in elements
-    (rows for one-dimensional data). Event batch sizes count aligned rows. Physical
-    HDF5 ``chunks`` are independent dataset creation properties. Inputs must remain
-    unchanged during the write. Borrowed Read/SourceContext handles remain open.
+    The file is written to a temporary file next to ``output`` and only
+    renamed to ``output`` when everything, including ``validators``,
+    has succeeded. On failure an existing ``output`` is left untouched.
+    The template file and the McStas file are only read.
 
-    Validators receive the completed, open temporary h5py.File before publication.
-    Progress callbacks run before publication too, so their failures are atomic.
-    Warnings are available in the report's diagnostics, not Python warnings.
+    Parameters
+    ----------
+    recipe:
+        The recipe to execute.
+    output:
+        Path of the file to write. Its directory must exist.
+    source:
+        The McStas file: a path, an open ``mcstastox.Read`` object, or a
+        :class:`SourceContext`. Not needed if the recipe has no bindings
+        to McStas data. A path is opened and closed by the writer; an
+        open object is left open.
+    entry_number:
+        Which entry of a scan file to read, starting at 1. Defaults to
+        1 for a path; an open object keeps its own entry.
+    read_chunk_size, write_chunk_size:
+        Batch sizes for reading and writing: rows for events, elements
+        for other copies. They limit memory for streamed copies, but not
+        for sampling, which keeps the whole sample in memory.
+    overwrite:
+        Allow replacing an existing ``output``.
+    validators:
+        A function or list of functions called with the finished
+        ``h5py.File`` before it is published. Raise an exception to
+        reject the file.
+    progress:
+        Called with a :class:`ProgressUpdate` at each stage.
+
+    Returns
+    -------
+    :
+        What was written, including event-source statistics and
+        diagnostics.
+
+    Raises
+    ------
+    FileExistsError
+        If ``output`` exists and ``overwrite`` is false.
+    ValueError
+        If the recipe has validation errors, or ``output`` is one of the
+        input files.
     """
-    if not isinstance(template, NexusTemplate):
-        raise TypeError("template must be a NexusTemplate")
+    if not isinstance(recipe, NexusRecipe):
+        raise TypeError("recipe must be a NexusRecipe")
     _validate_chunk_size(read_chunk_size, allow_none=False)
     _validate_chunk_size(write_chunk_size, allow_none=False)
     if not isinstance(overwrite, bool):
@@ -347,26 +491,25 @@ def write_nexus(
     temporary: Path | None = None
     with ExitStack() as inputs:
         context = inputs.enter_context(SourceContext(source, entry_number=entry_number))
-        input_paths = [template.base_path] if template.base_path is not None else []
+        input_paths = [recipe.template_path] if recipe.template_path is not None else []
         if context._data is not None:
             input_paths.append(Path(context.raw.filename))
         if any(_same_file(output, path) for path in input_paths):
-            raise ValueError("Output path aliases a source or base-template input file")
+            raise ValueError("Output path aliases a source or template input file")
         base = (
-            inputs.enter_context(h5py.File(template.base_path, "r"))
-            if template.base_path is not None
+            inputs.enter_context(h5py.File(recipe.template_path, "r"))
+            if recipe.template_path is not None
             else None
         )
         notify("preflight")
-        validation = template.validate()
+        validation = recipe.validate()
         validation.raise_if_errors()
-        snapshot = template._snapshot()
-        report = WriteReport(
-            output,
-            diagnostics=validation.diagnostics,
-            retained_datasets=tuple(template.retained_datasets()),
-            link_repairs=tuple(template._repairs),
-        )
+        snapshot = recipe._snapshot()
+        diagnostics = list(validation.diagnostics)
+        retained = tuple(recipe.retained_datasets())
+        sources: dict[EventSource, SourceResult] = {}
+        destinations: dict[str, DestinationResult] = {}
+        preprocessing: dict[EventSource, tuple[ChunkOperation, ...]] = {}
         unique: dict[Any, NodePlan] = {}
         aliases: dict[Any, list[str]] = {}
         for path, plan in snapshot.items():
@@ -388,17 +531,19 @@ def write_nexus(
             _supported_dtype(dataset.dtype)
 
         def register(provider: Any) -> EventSource:
-            if isinstance(provider, EventTransform):
-                provider = provider.execution_source
+            provider = _root_source(provider)
             if not isinstance(provider, EventSource):
-                raise TypeError("Result bindings require an EventSource")
+                raise TypeError(
+                    "Result bindings require an EventSource, EventTransform "
+                    "or EventColumn"
+                )
             if provider not in schemas:
                 reader, components, schema, _ = provider._inspect(context)
                 for component in components:
                     inspect_dataset(reader.get_info_entry(component)["events"])
                 schemas[provider] = provider._processed_schema(schema)
                 consumers[provider] = []
-                report.preprocessing[provider] = provider.preprocessors
+                preprocessing[provider] = provider.preprocessors
             return provider
 
         def full_binding(plan: NodePlan) -> Binding | None:
@@ -482,7 +627,7 @@ def write_nexus(
                         attach(plan, created[plan.object_key], (plan.path,))
 
                 def explicit_keys(plan: NodePlan) -> set[str]:
-                    return template._objects[plan.object_key].explicit_creation
+                    return recipe._objects[plan.object_key].explicit_creation
 
                 def create(
                     plan: NodePlan, shape: tuple, dtype: np.dtype, *, grow: bool = False
@@ -524,7 +669,7 @@ def write_nexus(
                         chunk_operations,
                     )
                     for path in aliases[plan.object_key]:
-                        report.destinations[path] = result
+                        destinations[path] = result
 
                 def resolve(binding: Binding) -> Any:
                     if binding.kind == "literal":
@@ -533,9 +678,7 @@ def write_nexus(
                         return binding.value(context)
                     if binding.kind == "result":
                         provider, selector = binding.value
-                        if isinstance(provider, EventTransform):
-                            provider = provider.execution_source
-                        result = report.sources[provider]
+                        result = sources[_root_source(provider)]
                         value = (
                             getattr(result, selector)
                             if isinstance(selector, str)
@@ -643,7 +786,7 @@ def write_nexus(
                             provider.iter_chunks(context), provider.sampling
                         )
                         count = len(next(iter(sampled.values()))) if sampled else 0
-                        report.sources[provider] = SourceResult(
+                        sources[provider] = SourceResult(
                             count,
                             count,
                             sampled.total_weight,
@@ -748,7 +891,7 @@ def write_nexus(
                             "Event source row count changed during writing"
                         )
                     if provider.sampling is None:
-                        report.sources[provider] = SourceResult(offset)
+                        sources[provider] = SourceResult(offset)
                     for plan in plans:
                         record(plan, full_binding(plan).value)
 
@@ -792,7 +935,6 @@ def write_nexus(
                 # Unlike rename on POSIX, link fails atomically if output appeared.
                 os.link(temporary, output)
             published = True
-            return report
         finally:
             failure = sys.exc_info()[1]
             try:
@@ -800,11 +942,18 @@ def write_nexus(
             except OSError as error:
                 message = f"Temporary file cleanup failed for {temporary}: {error}"
                 if published:
-                    report.diagnostics += (
-                        Diagnostic("warning", str(temporary), message),
-                    )
+                    diagnostics.append(Diagnostic("warning", str(temporary), message))
                 elif failure is not None:
                     if hasattr(failure, "add_note"):
                         failure.add_note(message)
                 else:
                     raise
+        return WriteReport(
+            output=output,
+            sources=ProviderMapping(sources),
+            destinations=MappingProxyType(destinations),
+            diagnostics=tuple(diagnostics),
+            retained_datasets=retained,
+            link_repairs=tuple(recipe._repairs),
+            preprocessing=ProviderMapping(preprocessing),
+        )

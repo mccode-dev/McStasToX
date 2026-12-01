@@ -41,13 +41,27 @@ __all__ = [
 
 
 class SourceContext:
-    """Adapt a full file path, borrowed Read/Data/context, or no source.
+    """Read access to a McStas file, passed to :meth:`NodeProxy.set_from` callbacks.
 
-    Paths open an owned ``Data(parent, filename=basename)`` immediately, using
-    entry 1 unless overridden. Borrowed handles retain their selected entry and
-    are never closed here. ``None`` is valid for static-only writing and fails
-    only on source access. Inputs must remain unchanged throughout execution;
-    the reader's SWMR mode is not a snapshot.
+    Use it as a context manager to inspect a file yourself::
+
+        with SourceContext("simulation/mccode.h5") as source:
+            print(source.read_text("/entry1/instrument/name", selection=0))
+
+    Parameters
+    ----------
+    source:
+        A full file path, an open ``mcstastox.Read`` object, another
+        ``SourceContext``, or ``None`` for no source.
+    entry_number:
+        Entry of a scan file to read, starting at 1. Only for paths.
+
+    Notes
+    -----
+    ``source.read(path)`` uses absolute paths anywhere in the file.
+    ``source.entry.read("title")`` reads relative to the selected entry
+    (``/entry1`` by default). ``source.raw`` is the ``h5py.File`` and
+    ``source.mcstas`` the McStas reader.
     """
 
     def __init__(
@@ -121,17 +135,42 @@ class SourceContext:
         return dataset
 
     def read(self, path: str, selection: Any = ()) -> Any:
-        """Read without coercion, with h5py selection and selected-shape semantics.
+        """Read a dataset from anywhere in the McStas file into memory.
 
-        ``()`` reads the whole dataset; integers remove axes, slices retain axes,
-        and tuples select multiple axes. Scalar and length-one data stay distinct.
-        The entire selection is materialized in memory; use ``iter_dataset`` to
-        read large selections in batches.
+        Values keep their stored dtype; text stays as bytes (use
+        :meth:`read_text` to decode).
+
+        Parameters
+        ----------
+        path:
+            Absolute path, for example ``"/entry1/simulation/name"``.
+        selection:
+            NumPy/h5py index. ``()`` (default) reads everything; an integer
+            removes an axis, a slice keeps it.
+
+        Returns
+        -------
+        :
+            The selected values. Use :meth:`iter_dataset` for large data.
         """
         return self._dataset(path)[selection]
 
     def read_text(self, path: str, selection: Any = ()) -> Any:
-        """Decode a string dataset as UTF-8, never parsing numeric-looking text."""
+        """Read a text dataset and decode it as UTF-8.
+
+        Parameters
+        ----------
+        path:
+            Absolute path of a string dataset.
+        selection:
+            NumPy/h5py index; ``()`` reads everything.
+
+        Returns
+        -------
+        :
+            A ``str`` or an array of ``str``. Numbers stored as text are
+            not parsed.
+        """
         dataset = self._dataset(path)
         if h5py.check_string_dtype(dataset.dtype) is None:
             raise TypeError(f"Source path {path!r} is not a text dataset")
@@ -140,11 +179,21 @@ class SourceContext:
     def iter_dataset(
         self, path: str, *, read_chunk_size: int = 100_000, selection: Any = ()
     ) -> Iterator[Any]:
-        """Yield raw batches along the first retained axis of a basic selection.
+        """Read a large dataset in batches of rows.
 
-        The batch size counts rows, not bytes or HDF5 storage chunks. Integers,
-        positive-step slices, and one ellipsis are supported. Scalar selections
-        yield once; empty first axes yield nothing. Trailing axes are not tiled.
+        Parameters
+        ----------
+        path:
+            Absolute path of the dataset.
+        read_chunk_size:
+            Rows per batch along the first selected axis.
+        selection:
+            Integers and positive-step slices; ``()`` selects everything.
+
+        Yields
+        ------
+        :
+            Consecutive batches of the selection.
         """
         _validate_chunk_size(read_chunk_size, allow_none=False)
         dataset = self._dataset(path)
@@ -195,6 +244,10 @@ class SourceContext:
             yield dataset[tuple(expanded)]
 
     def close(self) -> None:
+        """Close the McStas file if this context opened it.
+
+        A borrowed ``Read`` object or context is left open.
+        """
         if self._owned and self._data is not None:
             self._data.close()
 
@@ -271,10 +324,21 @@ def _event_arrays(chunk: Mapping[str, Any]) -> dict[str, np.ndarray]:
 
 @dataclass(frozen=True, repr=False)
 class ChunkOperation:
-    """A custom dictionary callback with an immutable, complete output schema.
+    """Record of one preprocessing or transform callback.
 
-    Schema inspection never executes the callback. Row correspondence, retained
-    weights, determinism, and batch independence remain caller responsibilities.
+    Found in :attr:`WriteReport.preprocessing` and
+    :attr:`DestinationResult.chunk_operations`.
+
+    Attributes
+    ----------
+    callback:
+        The user function.
+    schema:
+        Declared output columns and dtypes.
+    inputs:
+        Input column names for a transform; ``None`` for preprocessing.
+    label:
+        The user's ``description``.
     """
 
     callback: Callable[[dict[str, np.ndarray]], Mapping[str, Any]]
@@ -362,18 +426,28 @@ class ChunkOperation:
 
 @dataclass(frozen=True, eq=False, repr=False)
 class EventSource:
-    """An immutable, identity-based shared event execution specification.
+    """A description of McStas events to read, created by :func:`event_source`.
 
-    ``None`` components retain the reader's default: components with pixel IDs,
-    in reader order. Sampling does not run in ``iter_chunks``. Its original
-    weights are included as hidden dependencies, with no implicit zero filtering.
+    ``events[name]`` returns an :class:`EventColumn`. :meth:`preprocess`,
+    :meth:`sample` and :meth:`transform` return new objects; a source is
+    never modified. Two separate source objects are read and sampled
+    independently, even with identical settings.
+
+    Attributes
+    ----------
+    variables:
+        McStas variables requested.
+    sampling:
+        The :class:`SamplingSettings`, or ``None``.
+    weight_key:
+        The weight column, or ``None`` if not yet chosen.
     """
 
     component_name: str | tuple[str, ...] | None = None
     variables: tuple[str, ...] = ("p", "t", "id")
     read_chunk_size: int = 100_000
     filter_zeros: bool = False
-    weight_key: str = "p"
+    weight_key: str | None = None
     sampling: SamplingSettings | None = None
     preprocessors: tuple[ChunkOperation, ...] = ()
 
@@ -386,13 +460,24 @@ class EventSource:
         _validate_chunk_size(self.read_chunk_size, allow_none=False)
         if not isinstance(self.filter_zeros, bool):
             raise TypeError("filter_zeros must be a bool")
-        _names(self.weight_key, "weight_key")
-        if not isinstance(self.weight_key, str):
-            raise TypeError("weight_key must be a string")
+        if self.weight_key is not None:
+            _names(self.weight_key, "weight_key")
+            if not isinstance(self.weight_key, str):
+                raise TypeError("weight_key must be a string or None")
         if self.sampling is not None and not isinstance(
             self.sampling, SamplingSettings
         ):
             raise TypeError("sampling must be a SamplingSettings instance")
+        if self.sampling is not None:
+            if self.weight_key is None:
+                object.__setattr__(self, "weight_key", self.sampling.weight_key)
+            elif self.sampling.weight_key != self.weight_key:
+                raise ValueError(
+                    f"SamplingSettings.weight_key={self.sampling.weight_key!r} "
+                    f"differs from the source weight_key={self.weight_key!r}; "
+                    "an event source has one weight column, so pass the same "
+                    "weight_key to event_source() and SamplingSettings()"
+                )
         object.__setattr__(self, "preprocessors", tuple(self.preprocessors))
         for stage in self.preprocessors:
             if not isinstance(stage, ChunkOperation) or stage.inputs is not None:
@@ -407,17 +492,56 @@ class EventSource:
                     raise TypeError("Preprocessed sampling weights must be real")
 
     @property
+    def _weight(self) -> str:
+        return "p" if self.weight_key is None else self.weight_key
+
+    @property
     def required_variables(self) -> tuple[str, ...]:
+        """Variables actually read, including a hidden weight column."""
         variables = list(self.variables)
-        if self.sampling is not None and self.sampling.weight_key not in variables:
-            variables.append(self.sampling.weight_key)
-        if self.filter_zeros and self.weight_key not in variables:
-            variables.append(self.weight_key)
+        uses_weight = self.sampling is not None or self.filter_zeros
+        if uses_weight and self._weight not in variables:
+            variables.append(self._weight)
         return tuple(variables)
 
     def sample(self, settings: SamplingSettings) -> EventSource:
+        """Turn weighted McStas events into a fixed number of unit-weight events.
+
+        Events are drawn with probability proportional to their weight,
+        with replacement, so an input event can appear more than once. All
+        columns of the sampled source stay aligned, and every destination
+        bound to the sampled source receives the same events.
+
+        Parameters
+        ----------
+        settings:
+            Number of events, seed, ordering and weight column. Its
+            ``weight_key`` must match the source's ``weight_key`` if that
+            was set in :func:`event_source`.
+
+        Returns
+        -------
+        :
+            A new, sampled source. The original is unchanged.
+
+        Raises
+        ------
+        ValueError
+            If this source is already sampled, if the weight keys differ, or
+            if a preprocessing stage drops the weight column.
+
+        Examples
+        --------
+        >>> events = event_source(component_name="detector", variables=("id", "t"))
+        >>> sampled = events.sample(SamplingSettings(n_samples=100_000, seed=1))
+        """
         if not isinstance(settings, SamplingSettings):
             raise TypeError("settings must be a SamplingSettings instance")
+        if self.sampling is not None:
+            raise ValueError(
+                "This source is already sampled; call sample() on the unsampled "
+                "source instead"
+            )
         return replace(self, sampling=settings)
 
     @property
@@ -432,7 +556,34 @@ class EventSource:
         schema: Mapping[str, DTypeLike],
         description: str | None = None,
     ) -> EventTransform:
-        """Project row-preserving dictionary calculations after optional sampling."""
+        """Compute new columns from several columns, after sampling.
+
+        Use this for calculations that need more than one column, such as
+        a pixel-dependent time correction. The callback gets one batch of
+        rows at a time and must return the same number of rows in the same
+        order. For a single column, :meth:`EventColumn.map` is simpler. To
+        drop or derive events *before* sampling, use :meth:`preprocess`.
+
+        Parameters
+        ----------
+        callback:
+            ``callback(columns) -> dict``. ``columns`` maps each name in
+            ``inputs`` to a read-only array. Return a dict with exactly the
+            keys of ``schema``, each a one-dimensional array with the input
+            number of rows.
+        inputs:
+            Names of the columns passed to the callback.
+        schema:
+            Output column names and their numeric dtypes. Only these columns
+            are available from the transform.
+        description:
+            Free text shown in summaries and error messages.
+
+        Returns
+        -------
+        :
+            A transform; index it with an output name to get a column.
+        """
         return EventTransform(
             self, ChunkOperation(callback, schema, inputs, description)
         )
@@ -444,11 +595,38 @@ class EventSource:
         schema: Mapping[str, DTypeLike],
         description: str | None = None,
     ) -> EventSource:
-        """Derive columns/reject rows before sampling, preserving retained weights.
+        """Derive columns or drop events before sampling.
 
-        The callback returns a complete aligned dictionary in retained input order.
-        It must be deterministic and batch independent; no row expansion is allowed.
-        Sampling-weight retention is checked when sampling settings are supplied.
+        Use this when events must be accepted or rejected before sampling,
+        for example to assign pixel IDs from positions and drop events
+        outside the detector. The weights of kept events must be passed
+        through unchanged, so the sampler sees the accepted intensity.
+
+        Parameters
+        ----------
+        callback:
+            ``callback(columns) -> dict``. ``columns`` holds all columns
+            of the stage as read-only arrays: the raw event variables for
+            the first stage, the previous stage's output after that. Return
+            a dict with exactly the keys of ``schema``. Arrays must be
+            one-dimensional, of equal length, at most the input length,
+            and in input order. Rows may be dropped; they may not be
+            duplicated or reordered.
+        schema:
+            Output column names and numeric dtypes. It must include the
+            sampling weight if the source will be sampled.
+        description:
+            Free text shown in summaries and error messages.
+
+        Returns
+        -------
+        :
+            A new, unsampled source.
+
+        Raises
+        ------
+        ValueError
+            If this source is already sampled.
         """
         if self.sampling is not None:
             raise ValueError("preprocess must be called before sample")
@@ -457,7 +635,11 @@ class EventSource:
 
     @property
     def output_variables(self) -> tuple[str, ...]:
-        """Projectable processed names; hidden raw weights are not implicit outputs."""
+        """Column names available as ``events[name]``.
+
+        The requested variables, or the schema of the last preprocessing stage.
+        A weight column read only for sampling is not included.
+        """
         return (
             tuple(self.preprocessors[-1].schema)
             if self.preprocessors
@@ -532,19 +714,44 @@ class EventSource:
         return reader, components, dict.fromkeys(self.required_variables, dtype), count
 
     def schema(self, context: SourceContext) -> dict[str, np.dtype]:
-        """Inspect final schemas without executing callbacks or reading rows."""
+        """Return the column dtypes this source produces.
+
+        Reads metadata only; no events are read and no callbacks run.
+
+        Parameters
+        ----------
+        context:
+            An open :class:`SourceContext` for the McStas file.
+        """
         return self._processed_schema(self.raw_schema(context))
 
     def raw_schema(self, context: SourceContext) -> dict[str, np.dtype]:
-        """Inspect raw read dependencies, not derived preprocessing outputs."""
+        """Return the dtypes of the raw McStas variables this source reads.
+
+        Includes hidden dependencies such as the weight column.
+        """
         return self._inspect(context)[2]
 
     def row_count(self, context: SourceContext) -> int | None:
-        """Input rows before sampling; unknown when explicit filtering is enabled."""
+        """Return the number of input events before sampling.
+
+        ``None`` when ``filter_zeros`` or preprocessing makes the count
+        unknown until the events are read.
+        """
         count = self._inspect(context)[3]
         return None if self.filter_zeros or self.preprocessors else count
 
     def iter_chunks(self, context: SourceContext) -> Iterator[dict[str, np.ndarray]]:
+        """Read the events in batches, after filtering and preprocessing.
+
+        This does not sample. It is useful for checking a preprocessing
+        callback on real data.
+
+        Yields
+        ------
+        :
+            Dicts mapping column names to equally long arrays.
+        """
         reader, components, schema, _ = self._inspect(context)
         chunks = reader.iter_event_data(
             list(schema), component_name=components, chunk_size=self.read_chunk_size
@@ -559,7 +766,7 @@ class EventSource:
             if any(variable not in arrays for variable in schema):
                 raise ValueError("Reader chunk is missing required event variables")
             if self.filter_zeros:
-                nonzero = arrays[self.weight_key] != 0
+                nonzero = arrays[self._weight] != 0
                 if not np.any(nonzero):
                     continue
                 arrays = {key: values[nonzero] for key, values in arrays.items()}
@@ -586,17 +793,17 @@ class EventSource:
             f"read_chunk_size={self.read_chunk_size}; filter_zeros={self.filter_zeros}"
         )
         if self.filter_zeros:
-            result += f" (weight_key={self.weight_key!r})"
+            result += f" (weight_key={self._weight!r})"
         for index, stage in enumerate(self.preprocessors[:3], 1):
             result += f"; preprocessing {index}: {stage.description}"
         if len(self.preprocessors) > 3:
             result += f"; ... ({len(self.preprocessors) - 3} more preprocessing stages)"
         if self.sampling is not None:
             settings = self.sampling
-            result += (
-                f"; weighted sample requested={settings.n_samples}, "
-                f"seed={settings.seed}, "
-                f"ordered={settings.ordered}, weight_key={settings.weight_key!r}"
+            result = (
+                f"weighted sample requested={settings.n_samples}, "
+                f"seed={settings.seed}, ordered={settings.ordered}, "
+                f"weight_key={settings.weight_key!r}; {result}"
             )
         return result
 
@@ -610,9 +817,43 @@ def event_source(
     variables: str | list[str] | tuple[str, ...] = ("p", "t", "id"),
     read_chunk_size: int = 100_000,
     filter_zeros: bool = False,
-    weight_key: str = "p",
+    weight_key: str | None = None,
 ) -> EventSource:
-    """Describe shared event input without opening a file or reading any data."""
+    """Describe which McStas events to read.
+
+    This opens nothing. Bind columns of the source, ``events["t"]``, to output
+    datasets with :meth:`NodeProxy.copy_from`; the events are read during
+    :func:`write_nexus`. All bindings to the same source object share a single
+    read, and, if the source is sampled, the same sampled events.
+
+    Parameters
+    ----------
+    component_name:
+        McStas component name, or a list of names whose events are read one
+        after the other. ``None`` selects every component that records pixel
+        IDs.
+    variables:
+        McStas event variables to read, for example ``("id", "t")``. Names are
+        used exactly as stored by McStas.
+    read_chunk_size:
+        Events read per batch.
+    filter_zeros:
+        Drop events whose weight is zero before any other processing.
+    weight_key:
+        Name of the weight variable, used by ``filter_zeros`` and sampling.
+        Defaults to ``"p"``, or to the ``weight_key`` of the
+        :class:`SamplingSettings` passed to :meth:`EventSource.sample`.
+
+    Returns
+    -------
+    :
+        An event source.
+
+    Examples
+    --------
+    >>> events = event_source(component_name="detector", variables=("id", "t"))
+    >>> sampled = events.sample(SamplingSettings(n_samples=10_000, seed=42))
+    """
     return EventSource(
         component_name=tuple(component_name)
         if isinstance(component_name, list)
@@ -699,7 +940,18 @@ _UNITS = {
 
 @dataclass(frozen=True, eq=False, repr=False)
 class ColumnOperation:
-    """Inspectable transform descriptor; parameters and declared dtype are immutable."""
+    """Record of one :class:`EventColumn` step, such as a unit conversion.
+
+    Attributes
+    ----------
+    kind:
+        ``"scale"``, ``"offset"``, ``"convert_units"``, ``"map_values"``
+        or ``"map"``.
+    parameters:
+        The step's arguments.
+    dtype:
+        Declared output dtype, or ``None``.
+    """
 
     kind: str
     parameters: Mapping[str, Any]
@@ -770,11 +1022,11 @@ class ColumnOperation:
 
 @dataclass(frozen=True, eq=False, repr=False)
 class EventTransform:
-    """A batch-local multi-column projection sharing its source's execution.
+    """Columns computed from several event columns after sampling.
 
-    Complete output schemas and input names are declared without callback probes.
-    Callbacks preserve event order/count and are deterministic and batch independent.
-    Unlike preprocessing, these calculations run after any sampling operation.
+    Created by :meth:`EventSource.transform`. ``transform[name]``
+    returns an :class:`EventColumn`. A transform object used by several
+    destinations is computed once per batch.
     """
 
     source: EventSource | EventTransform
@@ -830,6 +1082,11 @@ class EventTransform:
         schema: Mapping[str, DTypeLike],
         description: str | None = None,
     ) -> EventTransform:
+        """Chain another multi-column transform on this transform's output.
+
+        See :meth:`EventSource.transform`; ``inputs`` refers to this
+        transform's output names.
+        """
         return EventTransform(
             self, ChunkOperation(callback, schema, inputs, description)
         )
@@ -870,11 +1127,13 @@ class EventTransform:
 
 @dataclass(frozen=True, eq=False, repr=False)
 class EventColumn:
-    """One declared source variable and an ordered, row-preserving pipeline.
+    """One event column, with optional conversions applied in order.
 
-    Callback schema is explicit and never inferred by running user code. Callbacks
-    receive a private copy of the column and must be deterministic, row-order and
-    batch-boundary independent; only dimensionality and row count can be checked.
+    Returned by ``events[name]``. Each method returns a new column::
+
+        events["t"].convert_units("s", "us", dtype="float64")
+
+    The conversions run after sampling, batch by batch.
     """
 
     source: EventSource | EventTransform
@@ -913,19 +1172,54 @@ class EventColumn:
         )
         return EventColumn(self.source, self.variable, (*self.operations, operation))
 
-    def scale(self, factor: float, dtype: DTypeLike | None = None) -> EventColumn:
+    def scale(self, factor: float, *, dtype: DTypeLike | None = None) -> EventColumn:
+        """Multiply the column by a constant.
+
+        Parameters
+        ----------
+        factor:
+            Finite real number.
+        dtype:
+            Output dtype of this step. Integer outputs reject fractional
+            values and values out of range. By default NumPy's result type.
+        """
         return self._append("scale", {"factor": _real_scalar(factor, "factor")}, dtype)
 
-    def offset(self, value: float, dtype: DTypeLike | None = None) -> EventColumn:
+    def offset(self, value: float, *, dtype: DTypeLike | None = None) -> EventColumn:
+        """Add a constant to the column.
+
+        Parameters
+        ----------
+        value:
+            Finite real number.
+        dtype:
+            Output dtype of this step. Integer outputs reject fractional
+            values and values out of range. By default NumPy's result type.
+        """
         return self._append("offset", {"value": _real_scalar(value, "offset")}, dtype)
 
     def convert_units(
-        self, from_unit: str, to_unit: str, dtype: DTypeLike | None = None
+        self, from_unit: str, to_unit: str, *, dtype: DTypeLike | None = None
     ) -> EventColumn:
-        """Convert s/ms/us/ns/ps or m/cm/mm/um/nm/angstrom (alias A).
+        """Convert the values between two units of time or length.
 
-        McStas normally records ``t`` in seconds, but no input units are inferred.
-        Declaring a conversion does not set any destination HDF5 attributes.
+        Supported units are ``s``, ``ms``, ``us``, ``ns``, ``ps`` and
+        ``m``, ``cm``, ``mm``, ``um``, ``nm``, ``angstrom`` (or ``A``).
+        The destination's ``units`` attribute is not changed; set it with
+        ``units=`` on :meth:`NexusRecipe.add_dataset`.
+
+        Parameters
+        ----------
+        from_unit, to_unit:
+            Unit of the input values and of the output.
+        dtype:
+            Output dtype of this step. Integer outputs reject fractional
+            values and values out of range. By default NumPy's result type.
+
+        Examples
+        --------
+        >>> events = event_source(component_name="detector", variables=("t",))
+        >>> time_us = events["t"].convert_units("s", "us", dtype="float64")
         """
         if from_unit not in _UNITS or to_unit not in _UNITS:
             raise ValueError(
@@ -953,9 +1247,30 @@ class EventColumn:
         )
 
     def map_values(
-        self, mapping: Mapping[Any, Any], dtype: DTypeLike, missing: str = "error"
+        self,
+        mapping: Mapping[Any, Any],
+        *,
+        dtype: DTypeLike,
+        missing: str = "error",
     ) -> EventColumn:
-        """Map exact numeric keys; never round input IDs or discard missing rows."""
+        """Replace values using a lookup table, for example to renumber pixels.
+
+        Parameters
+        ----------
+        mapping:
+            Dict from input values to output values. Keys must match
+            exactly; no rounding is applied.
+        dtype:
+            Output dtype. Required.
+        missing:
+            ``"error"`` (default) fails on a value that is not a key;
+            ``"keep"`` passes it through unchanged.
+
+        Examples
+        --------
+        >>> events = event_source(component_name="detector", variables=("id",))
+        >>> pixels = events["id"].map_values({0: 1001, 1: 1002}, dtype="int64")
+        """
         if not isinstance(mapping, Mapping):
             raise TypeError("mapping must be a mapping of numeric values")
         if missing not in {"error", "keep"}:
@@ -979,6 +1294,18 @@ class EventColumn:
         dtype: DTypeLike,
         description: str | None = None,
     ) -> EventColumn:
+        """Apply your own function to the column.
+
+        Parameters
+        ----------
+        callback:
+            ``callback(values) -> array`` receiving a read-only batch and
+            returning the same number of values in the same order.
+        dtype:
+            Output dtype. Required.
+        description:
+            Free text shown in summaries and error messages.
+        """
         if not callable(callback):
             raise TypeError("callback must be callable")
         if dtype is None:

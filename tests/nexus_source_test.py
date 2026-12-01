@@ -8,8 +8,7 @@ import h5py
 import numpy as np
 import pytest
 
-from mcstastox.LoadFile import Data
-from mcstastox.NexusSource import (
+from mcstastox._event_source import (
     ChunkOperation,
     ColumnOperation,
     EventColumn,
@@ -17,6 +16,7 @@ from mcstastox.NexusSource import (
     SourceContext,
     event_source,
 )
+from mcstastox.LoadFile import Data
 from mcstastox.Sampling import SamplingSettings, sample_event_chunks
 
 _EVENTS = np.array(
@@ -408,23 +408,40 @@ def test_preprocessing_contract_separates_raw_and_processed_schemas(
 
 
 def test_preprocessing_chain_checks_custom_hidden_weight_when_sampling():
-    raw = event_source(variables=("id", "t"), filter_zeros=True, weight_key="p")
+    raw = event_source(variables=("id", "t"), filter_zeros=True, weight_key="w")
     first = raw.preprocess(_no_payload, schema={"id": "int64", "w": "float64"})
     second = first.preprocess(_no_payload, schema={"pixel": "int64", "w": "float64"})
     sampled = second.sample(SamplingSettings(3, weight_key="w"))
-    assert sampled.required_variables == ("id", "t", "w", "p")
+    assert sampled.required_variables == ("id", "t", "w")
     assert sampled.output_variables == ("pixel", "w")
     assert len(sampled.preprocessors) == 2
+    unweighted = event_source(variables=("id", "t"))
     with pytest.raises(ValueError, match="retain sampling weight 'p'"):
-        second.sample(SamplingSettings(3))
+        unweighted.preprocess(
+            _no_payload, schema={"id": "int64", "w": "float64"}
+        ).sample(SamplingSettings(3))
     with pytest.raises(ValueError, match="retain sampling weight 'w'"):
         raw.preprocess(_no_payload, schema={"id": "int64"}).preprocess(
             _no_payload, schema={"id": "int64", "w": "float64"}
         ).sample(SamplingSettings(3, weight_key="w"))
     with pytest.raises(TypeError, match="weights must be real"):
-        raw.preprocess(_no_payload, schema={"p": "complex128"}).sample(
+        unweighted.preprocess(_no_payload, schema={"p": "complex128"}).sample(
             SamplingSettings(3)
         )
+
+
+def test_one_weight_key_per_source_and_sampling_happens_once():
+    implicit = event_source(variables=("id",)).sample(
+        SamplingSettings(3, weight_key="w")
+    )
+    assert implicit.weight_key == "w"
+    assert implicit.required_variables == ("id", "w")
+    explicit = event_source(variables=("id",), weight_key="w")
+    assert explicit.sample(SamplingSettings(3, weight_key="w")).weight_key == "w"
+    with pytest.raises(ValueError, match="one weight column"):
+        explicit.sample(SamplingSettings(3))
+    with pytest.raises(ValueError, match="already sampled"):
+        implicit.sample(SamplingSettings(3, weight_key="w"))
 
 
 @pytest.mark.parametrize(
@@ -555,23 +572,27 @@ def test_hidden_custom_weights_reuse_existing_sampler_exactly(
         variables=("id", "t"),
         read_chunk_size=2,
         filter_zeros=filter_zeros,
-        weight_key="p",
+        weight_key="w",
     ).sample(settings)
-    assert events.required_variables == (
-        ("id", "t", "w", "p") if filter_zeros else ("id", "t", "w")
-    )
+    assert events.required_variables == ("id", "t", "w")
     with SourceContext(source_path) as context:
         chunks = list(events.iter_chunks(context))
-        assert sum(len(chunk["id"]) for chunk in chunks) == (6 if filter_zeros else 10)
-        sampled = sample_event_chunks(chunks, settings)
-        direct_chunks = context.mcstas.iter_event_data(
-            events.required_variables, component_name=["Second", "First"], chunk_size=2
+        direct_chunks = list(
+            context.mcstas.iter_event_data(
+                events.required_variables,
+                component_name=["Second", "First"],
+                chunk_size=2,
+            )
         )
         if filter_zeros:
-            direct_chunks = (
-                {key: value[chunk["p"] != 0] for key, value in chunk.items()}
+            direct_chunks = [
+                {key: value[chunk["w"] != 0] for key, value in chunk.items()}
                 for chunk in direct_chunks
-            )
+            ]
+        assert sum(len(chunk["id"]) for chunk in chunks) == sum(
+            len(chunk["id"]) for chunk in direct_chunks
+        )
+        sampled = sample_event_chunks(chunks, settings)
         direct = sample_event_chunks(direct_chunks, settings)
     for key in events.required_variables:
         np.testing.assert_array_equal(sampled[key], direct[key])
@@ -582,7 +603,7 @@ def test_hidden_custom_weights_reuse_existing_sampler_exactly(
     np.testing.assert_allclose(sampled["t"], sampled["id"] % 10 * 0.001)
 
 
-def test_explicit_filter_weight_is_hidden_and_independent_of_sampling_weight(
+def test_explicit_filter_weight_is_hidden(
     source_path,
 ):
     events = event_source(

@@ -11,9 +11,7 @@ except importlib.metadata.PackageNotFoundError:
 
 del importlib
 
-from .LoadFile import Data as Read
-from .LoadFile import Transfer
-from .NexusSource import (
+from ._event_source import (
     ChunkOperation,
     ColumnOperation,
     EventColumn,
@@ -22,19 +20,24 @@ from .NexusSource import (
     SourceContext,
     event_source,
 )
-from .NexusTemplate import (
+from ._recipe import (
+    AttributeProxy,
     Diagnostic,
-    NexusTemplate,
+    NexusRecipe,
+    NodeProxy,
     RetainedDataset,
     ValidationReport,
-    create_empty_template,
-    create_template,
+    create_empty_recipe,
+    create_recipe,
 )
-from .NexusWrite import (
+from ._writer import (
     DestinationResult,
     ProgressUpdate,
+    ProviderMapping,
     SourceResult,
     WriteReport,
     write_nexus,
 )
+from .LoadFile import Data as Read
+from .LoadFile import Transfer
 from .Sampling import SampledEventData, SamplingSettings, sample_event_chunks

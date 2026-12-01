@@ -98,7 +98,7 @@ def _prepared(callback=_voxelize, **kwargs):
 
 
 def _spy_sampler(monkeypatch):
-    writer = importlib.import_module("mcstastox.NexusWrite")
+    writer = importlib.import_module("mcstastox._writer")
     original = writer.sample_event_chunks
     calls = []
 
@@ -155,7 +155,7 @@ def test_descriptors_and_raw_processed_schemas_are_immutable_and_metadata_only(
     with pytest.raises((ValueError, TypeError), match="before sample"):
         sampled.preprocess(_forbidden, schema=_SCHEMA)
 
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids").copy_from(sampled["id"])
     template.add_dataset("/table").copy_from(sampled, columns=("id", "t", "depth"))
     template.add_dataset("/duration").set_from_result(sampled, _forbidden)
@@ -271,7 +271,7 @@ def test_preprocessing_precedes_one_shared_sample_columns_table_and_results(
         schema={"pixel": "int64", "time_us": "float64"},
         description="post-sampling projection",
     )
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids").copy_from(events["id"])
     template.add_dataset("/time_us").copy_from(events["t"].convert_units("s", "us"))
     template.add_dataset("/weights").copy_from(events["p"])
@@ -354,7 +354,7 @@ def test_reused_template_executes_fresh_and_is_output_batch_invariant(
         return _voxelize(chunk)
 
     events = _prepared(prepare).sample(mcstastox.SamplingSettings(19, seed=seed))
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids").copy_from(events["id"])
     template.add_dataset("/times").copy_from(events["t"].convert_units("s", "us"))
     template.add_dataset("/table").copy_from(events, columns=("id", "p", "depth"))
@@ -409,7 +409,7 @@ def test_independent_samples_of_same_preprocessed_source_are_not_coalesced(
     settings = mcstastox.SamplingSettings(13, seed=42)
     first, second = prepared.sample(settings), prepared.sample(settings)
     assert len({prepared, first, second}) == 3
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/first").copy_from(first["id"])
     template.add_dataset("/second").copy_from(second["id"])
     output = tmp_path / "independent.nxs"
@@ -464,12 +464,12 @@ def test_unsampled_chained_acceptance_streams_once_and_is_partition_independent(
     )
     assert events.variables == _VARIABLES
     assert events.output_variables == ("pixel", "arrival")
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/pixels").copy_from(events["pixel"])
     template.add_dataset("/arrival").copy_from(events["arrival"])
     template.add_dataset("/table").copy_from(events, columns=("arrival", "pixel"))
     template.add_dataset("/count").set_from_result(events, "n_written")
-    writer = importlib.import_module("mcstastox.NexusWrite")
+    writer = importlib.import_module("mcstastox._writer")
     monkeypatch.setattr(writer, "sample_event_chunks", _forbidden)
     output = tmp_path / "unsampled.nxs"
     report = mcstastox.write_nexus(
@@ -507,14 +507,15 @@ def test_unsampled_chained_acceptance_streams_once_and_is_partition_independent(
 def test_zero_filter_precedes_callbacks_and_hidden_custom_weight_survives_each_stage(
     tmp_path, monkeypatch
 ):
-    weights = np.array([np.nan, 0, 4, -2, np.inf, 6, 7, 8, np.nan])
+    # Zero custom weights coincide with the rows whose raw p is zero.
+    weights = np.array([0, 2, 4, -2, np.inf, 6, 7, 8, 0])
     rows = np.column_stack((_RAW, weights))
     source = _write_logger(tmp_path / "custom.nxs", rows, variables=(*_VARIABLES, "w"))
     first_inputs, second_inputs = [], []
 
     def first(chunk):
         assert set(chunk) == {"x", "y", "z", "t", "p", "w"}
-        assert np.all(chunk["p"] != 0)
+        assert np.all(chunk["w"] != 0)
         first_inputs.append(chunk["w"].copy())
         prepared = _voxelize(chunk)
         return {"id": prepared["id"], "t": prepared["t"], "w": chunk["w"][_mask(chunk)]}
@@ -527,10 +528,10 @@ def test_zero_filter_precedes_callbacks_and_hidden_custom_weight_survives_each_s
     events = (
         mcstastox.event_source(
             component_name="Absorption",
-            variables=("x", "y", "z", "t"),
+            variables=("x", "y", "z", "t", "p"),
             read_chunk_size=3,
             filter_zeros=True,
-            weight_key="p",
+            weight_key="w",
         )
         .preprocess(first, schema={"id": "int32", "t": "float64", "w": "float64"})
         .preprocess(
@@ -538,7 +539,7 @@ def test_zero_filter_precedes_callbacks_and_hidden_custom_weight_survives_each_s
         )
         .sample(mcstastox.SamplingSettings(17, seed=9, weight_key="w"))
     )
-    assert events.required_variables == ("x", "y", "z", "t", "w", "p")
+    assert events.required_variables == ("x", "y", "z", "t", "p", "w")
     expected_chunks = []
     for chunk, retained in zip(
         _oracle_chunks(chunk_size=3), ([1, 2], [5], [6, 8]), strict=True
@@ -553,7 +554,7 @@ def test_zero_filter_precedes_callbacks_and_hidden_custom_weight_survives_each_s
         )
     expected = mcstastox.sample_event_chunks(expected_chunks, events.sampling)
     calls = _spy_sampler(monkeypatch)
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/pixels").copy_from(events["pixel"])
     template.add_dataset("/table").copy_from(events, columns=("pixel", "time", "w"))
     output = tmp_path / "custom-output.nxs"
@@ -561,13 +562,13 @@ def test_zero_filter_precedes_callbacks_and_hidden_custom_weight_survives_each_s
     report = mcstastox.write_nexus(template, output, source=source, write_chunk_size=2)
     assert len(calls) == 1
     assert [values.tolist() for values in first_inputs] == [
-        [0, 4],
+        [2, 4],
         [-2, np.inf, 6],
         [7, 8],
     ]
-    assert [values.tolist() for values in second_inputs] == [[0, 4], [6], [7]]
-    assert report.sources[events].total_weight == 17
-    assert report.sources[events].total_weight_variance == 101
+    assert [values.tolist() for values in second_inputs] == [[2, 4], [6], [7]]
+    assert report.sources[events].total_weight == 2 + 4 + 6 + 7
+    assert report.sources[events].total_weight_variance == 4 + 16 + 36 + 49
     for name in _STATISTICS:
         assert getattr(report.sources[events], name) == getattr(expected, name)
     with h5py.File(output, "r") as handle:
@@ -603,9 +604,9 @@ def test_empty_rejected_and_zero_streams_have_declared_typed_outputs(
     if sampled:
         events = events.sample(mcstastox.SamplingSettings(11, seed=42))
     else:
-        writer = importlib.import_module("mcstastox.NexusWrite")
+        writer = importlib.import_module("mcstastox._writer")
         monkeypatch.setattr(writer, "sample_event_chunks", _forbidden)
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     for name in _SCHEMA:
         template.add_dataset("/" + name).copy_from(events[name])
     template.add_dataset("/table").copy_from(events, columns=("id", "t", "p", "depth"))
@@ -738,7 +739,7 @@ def test_malformed_callback_output_fails_atomically_with_stage_context(tmp_path,
         schema={"id": "int16", "t": "float32", "p": "float64"},
         description="bad logger output",
     )
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids").copy_from(events["id"])
     output = tmp_path / "must-not-exist.nxs"
     with pytest.raises(
@@ -773,7 +774,7 @@ def test_sampler_rejects_invalid_retained_custom_weights_atomically(tmp_path, in
         .preprocess(prepare, schema={"id": "int32", "w": "float64"})
         .sample(mcstastox.SamplingSettings(7, seed=42, weight_key="w"))
     )
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids").copy_from(events["id"])
     output = tmp_path / "invalid-weight.nxs"
     with pytest.raises((ValueError, TypeError), match=r"(?i)(weight|finite|negative)"):
@@ -795,7 +796,7 @@ def test_sampled_weight_output_dtype_is_float64_not_preprocessing_dtype(
         .preprocess(_voxelize, schema=schema)
         .sample(mcstastox.SamplingSettings(7, seed=42))
     )
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/weights").copy_from(events["p"])
     output = tmp_path / "unit-weights.nxs"
     report = mcstastox.write_nexus(template, output, source=logger_path)
@@ -834,7 +835,7 @@ def test_callback_failure_after_partial_write_preserves_inputs_and_existing_outp
     events = _prepared(first).preprocess(
         second, schema=_SCHEMA, description="second stage"
     )
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     template.add_dataset("/ids").copy_from(events["id"])
     template.add_dataset("/table").copy_from(events, columns=("id", "t", "p"))
     with pytest.raises(
@@ -876,7 +877,7 @@ def test_writer_preflight_uses_processed_schema_without_payload_or_callbacks(
         .preprocess(_forbidden, schema=_SCHEMA)
         .sample(mcstastox.SamplingSettings(7))
     )
-    template = mcstastox.create_empty_template()
+    template = mcstastox.create_empty_recipe()
     columns = ("id", "x") if failure == "undeclared-table-column" else ("id", "t")
     template.add_dataset("/table").copy_from(events, columns=columns)
     output = tmp_path / "preflight.nxs"
@@ -891,7 +892,7 @@ def test_writer_preflight_uses_processed_schema_without_payload_or_callbacks(
             metadata_only.setattr(h5py.Dataset, "__array__", _forbidden)
             metadata_only.setattr(h5py.Dataset, "read_direct", _forbidden)
             metadata_only.setattr(context.mcstas, "iter_event_data", _forbidden)
-            writer = importlib.import_module("mcstastox.NexusWrite")
+            writer = importlib.import_module("mcstastox._writer")
             metadata_only.setattr(writer.tempfile, "mkstemp", stop_before_output)
             exception = (
                 RuntimeError

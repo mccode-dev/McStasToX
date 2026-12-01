@@ -49,18 +49,19 @@ square x bins=1024 y bins=512, neutron pixel min=131073 t, list all neutrons
 
 The next pixel min should be large enough to accommodate all pixels of the previous monitors, so here above 512*256.
 
-This data can then be loaded to a simple scipp object with:
+This data can then be loaded to a simple scipp object with the code below, where
+`data_folder` is the McStas output folder that contains `mccode.h5`:
 
 ```
 import mcstastox
-with mcstastox.Read(file_path) as loaded_data:
+with mcstastox.Read(data_folder) as loaded_data:
     scipp_data = loaded_data.export_scipp_simple(source_name="source", sample_name="sample_position")
 ```
 
 This data can also  be loaded to a scipp data group with:
 ```
 import mcstastox
-with mcstastox.Read(file_path) as loaded_data:
+with mcstastox.Read(data_folder) as loaded_data:
     scipp_data_group = loaded_data.export_scipp(source_name="source", sample_name="sample_position")
 ```
 
@@ -70,7 +71,7 @@ For scanned simulations with multiple entries in the HDF5 file, the first
 entry is loaded by default. Select another entry using its one-based number:
 
 ```
-with mcstastox.Read(file_path, entry_number=2) as loaded_data:
+with mcstastox.Read(data_folder, entry_number=2) as loaded_data:
     print(loaded_data.get_number_of_entries())
     print(loaded_data.get_instrument_parameters())
 ```
@@ -83,7 +84,7 @@ only the requested number of events is kept in memory:
 import mcstastox
 
 settings = mcstastox.SamplingSettings(n_samples=100_000, seed=42)
-with mcstastox.Read(file_path) as loaded_data:
+with mcstastox.Read(data_folder) as loaded_data:
     sampled = loaded_data.export_scipp(
         source_name="source",
         sample_name="sample_position",
@@ -101,20 +102,28 @@ variance is propagated from the McStas weight variance `sum(weight**2)`.
 
 ## Custom NeXus Output
 
-Describe a custom output with `create_template(reference_file)` or
-`create_empty_template()`, then write it with `write_nexus`. Templates record
-instructions without modifying their reference files. A fresh template starts
-with an `NXroot` group, and `add_dataset(..., units="s")` labels values in
-seconds without converting them. Shared event sources
-can preprocess raw columns to derive IDs/reject rows before sampling, then
-populate aligned destination arrays or tables through row-preserving multicolumn
-transforms, ID mappings, and unit conversions. Sampling-result metadata uses
-accepted weights. Retained-data audits and summaries help inspect and clean
-experimental reference files before writing.
+Instrument software usually cannot read McStas NeXus files, because McStas and
+the instrument organize their files differently. McStasToX can write McStas
+results in the instrument's layout, starting from a template file that the
+software already reads:
 
-Start with [Custom NeXus: Concepts](docs/user-guide/custom_nexus_concepts.md),
-or run [Quick Start: Write a NeXus Event File](docs/user-guide/custom_nexus_quickstart.md)
-without a simulation. See [Custom NeXus Files](docs/user-guide/custom_nexus.md)
-for recipes, supported HDF5 features, and memory limits. Sampling uses the existing sampler
-and retains the requested sample in memory; output batching does not remove
-that cost. Only NumPy and h5py are required.
+```python
+import mcstastox as mx
+
+recipe = mx.create_recipe("instrument-template.nxs")
+recipe["/entry/title"].set_value("Simulated run")
+
+events = mx.event_source(component_name="detector", variables=("id", "t")).sample(
+    mx.SamplingSettings(n_samples=100_000, seed=42)
+)
+recipe["/entry/detector_1/events/event_id"].copy_from(events["id"])
+recipe["/entry/detector_1/events/event_time_offset"].copy_from(
+    events["t"].convert_units("s", "us", dtype="float64")
+)
+
+mx.write_nexus(recipe, "simulated.nxs", source="simulation/mccode.h5")
+```
+
+Start with [Quick Start: Write a NeXus Event File](docs/user-guide/custom_nexus_quickstart.md),
+then see [Concepts](docs/user-guide/custom_nexus_concepts.md) and the
+[Guide](docs/user-guide/custom_nexus.md). Only NumPy and h5py are required.
