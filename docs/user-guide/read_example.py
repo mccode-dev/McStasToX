@@ -15,6 +15,10 @@ def make_instrument(
         focus_xw=0.01,
         focus_yh=0.01,
         dist=2,
+        # Source brightness in n/(s cm2 sr AA). Chosen so the small detectors
+        # count a few hundred neutrons per second, giving event weights in
+        # realistic count-rate units.
+        flux=1e10,
         lambda0=instr.add_parameter("wavelength", value=2.0),
         dlambda=instr.add_parameter("delta_wavelength", value=0.1),
     )

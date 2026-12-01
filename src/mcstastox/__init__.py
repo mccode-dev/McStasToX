@@ -46,3 +46,19 @@ from .Sampling import (
     SampledEventData,
     sample_event_chunks,
 )
+
+
+def __getattr__(name: str):
+    # Deprecated names that still work, with a warning. Remove in a later release.
+    if name == "SamplingSettings":
+        import warnings
+
+        warnings.warn(
+            "mcstastox.SamplingSettings is deprecated and will be removed in a "
+            "later release; use mcstastox.ReservoirSampling, which takes the "
+            "same arguments",
+            FutureWarning,
+            stacklevel=2,
+        )
+        return ReservoirSampling
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

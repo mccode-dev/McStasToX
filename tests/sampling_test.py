@@ -201,3 +201,16 @@ def test_poisson_sampling_empty_input_and_invalid_weights():
         sample_event_chunks(
             [{"p": np.array([1.0])}], PoissonSampling(1.0, weight_key="w")
         )
+
+
+def test_deprecated_sampling_settings_name_still_works():
+    import mcstastox
+
+    with pytest.warns(FutureWarning, match="use mcstastox.ReservoirSampling"):
+        legacy = mcstastox.SamplingSettings
+    assert legacy is ReservoirSampling
+    with pytest.warns(FutureWarning):
+        from mcstastox import SamplingSettings
+    assert SamplingSettings(n_samples=3, seed=1) == ReservoirSampling(3, seed=1)
+    with pytest.raises(AttributeError):
+        _ = mcstastox.NoSuchName
