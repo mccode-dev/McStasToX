@@ -620,9 +620,9 @@ def test_unsampled_transform_streams_without_collecting_future_input(
         ):
             delivered += len(chunk["id"])
             yield chunk
-            assert processed == delivered, (
-                "Writer collected input before transforming it"
-            )
+            assert (
+                processed == delivered
+            ), "Writer collected input before transforming it"
 
     def derive(chunk):
         nonlocal processed

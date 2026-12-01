@@ -205,9 +205,9 @@ def test_independent_samples_release_all_arrays_before_the_next_sampler_call(
     def observed(chunks, settings):
         if references:
             gc.collect()
-            assert all(ref() is None for ref in references[0].values()), (
-                "The previous sample arrays are still alive at the next sampler call"
-            )
+            assert all(
+                ref() is None for ref in references[0].values()
+            ), "The previous sample arrays are still alive at the next sampler call"
         sampled = original(chunks, settings)
         references.append({key: weakref.ref(array) for key, array in sampled.items()})
         return sampled

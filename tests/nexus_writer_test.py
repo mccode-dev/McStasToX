@@ -152,9 +152,9 @@ def _watch_io(monkeypatch, *, read_limits, output_path, write_limits=None):
             and dataset.name in write_limits
         ):
             size = _selection_size(dataset.shape, selection)
-            assert size <= write_limits[dataset.name], (
-                f"Unbounded write of {dataset.name}: {size}"
-            )
+            assert (
+                size <= write_limits[dataset.name]
+            ), f"Unbounded write of {dataset.name}: {size}"
             writes.setdefault(dataset.name, []).append(size)
 
     def guarded_getitem(dataset, selection, *args, **kwargs):
@@ -806,9 +806,9 @@ def test_unsampled_events_stream_once_without_materializing_all_chunks(
                 np.count_nonzero(chunk["w"]) if filter_zeros else len(chunk["id"])
             )
             yield chunk
-            assert transformed >= expected_written - 2, (
-                "Writer collected the event stream"
-            )
+            assert (
+                transformed >= expected_written - 2
+            ), "Writer collected the event stream"
 
     monkeypatch.setattr(McStasNeXus, "iter_event_data", observed)
     monkeypatch.setattr(McStasNeXus, "get_event_data", forbidden)

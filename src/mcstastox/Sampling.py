@@ -14,7 +14,6 @@ Two sampling models turn weighted McStas events into unit-weight events:
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Union
 
 import numpy as np
 
@@ -151,7 +150,7 @@ class PoissonSampling:
         _check_seed_and_weight_key(self.seed, self.weight_key)
 
 
-SamplingModel = Union[ReservoirSampling, PoissonSampling]  # noqa: UP007
+SamplingModel = ReservoirSampling | PoissonSampling
 SAMPLING_MODELS = (ReservoirSampling, PoissonSampling)
 
 
