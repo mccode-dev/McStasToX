@@ -1,6 +1,17 @@
 # API Reference
 
-## Classes
+```{toctree}
+---
+maxdepth: 1
+---
+
+custom_nexus
+```
+
+## Reading McStas data
+
+`mcstastox.Read` opens McStas NeXus output for loading into Python; see the
+[overall guide](../user-guide/overall_demo.ipynb) for its use.
 
 ```{eval-rst}
 .. currentmodule:: mcstastox
@@ -8,22 +19,16 @@
 .. autosummary::
    :toctree: ../generated/classes
    :template: class-template.rst
-   :recursive:
+
+   Transfer
+   SampledEventData
 ```
 
-## Top-level functions
+## Sampling
 
 ```{eval-rst}
 .. autosummary::
    :toctree: ../generated/functions
-   :recursive:
-```
 
-## Submodules
-
-```{eval-rst}
-.. autosummary::
-   :toctree: ../generated/modules
-   :template: module-template.rst
-   :recursive:
+   sample_event_chunks
 ```

@@ -7,7 +7,7 @@ import h5py
 import numpy as np
 
 from .ReadNeXus import McStasNeXus, _validate_chunk_size
-from .Sampling import SamplingSettings, sample_event_chunks
+from .Sampling import SAMPLING_MODELS, sample_event_chunks
 
 _DEFAULT_SAMPLING_CHUNK_SIZE = 100_000
 
@@ -15,8 +15,8 @@ _DEFAULT_SAMPLING_CHUNK_SIZE = 100_000
 def _get_sampling_weight_key(sampling) -> str:
     if sampling is None:
         return "p"
-    if not isinstance(sampling, SamplingSettings):
-        raise TypeError("sampling must be a SamplingSettings instance")
+    if not isinstance(sampling, SAMPLING_MODELS):
+        raise TypeError("sampling must be a ReservoirSampling or PoissonSampling")
     return sampling.weight_key
 
 
@@ -81,12 +81,16 @@ class Data:
     Interface class, with context handler, loads data using McStasNeXus data class
     """
 
-    def __init__(self, data_folder, filename="mccode.h5"):
+    def __init__(self, data_folder, filename="mccode.h5", *, entry_number=1):
         # Open the file and store the file object as an instance attribute
         self.file = h5py.File(
             os.path.join(data_folder, filename), "r", swmr=True
         )  # swmr allows multiple readers
-        self.file_object = McStasNeXus(self.file)
+        try:
+            self.file_object = McStasNeXus(self.file, entry_number=entry_number)
+        except Exception:
+            self.file.close()
+            raise
 
         # Prepare data structure for when data is requested
         # List for component names in sequence of lowest to highest pixel ID
@@ -114,6 +118,18 @@ class Data:
         :return: list of component names
         """
         return list(self.file_object.component_names)
+
+    def get_number_of_entries(self):
+        """
+        :return: number of scan entries in the file
+        """
+        return self.file_object.get_number_of_entries()
+
+    def get_instrument_parameters(self):
+        """
+        :return: instrument parameters for the selected entry as a dictionary
+        """
+        return self.file_object.get_instrument_parameters()
 
     def get_components_with_data(self):
         """
@@ -671,8 +687,8 @@ class Data:
                                 additional event data to include as
                                 scipp coordinates
         :param chunk_size: optional positive number of events to read at a time
-        :param sampling: optional SamplingSettings for converting weighted
-                         events to sampled unit-weight events. Set its
+        :param sampling: optional ReservoirSampling or PoissonSampling for
+                         converting weighted events to unit-weight events. Set its
                          ``weight_key`` when weights are not stored as ``p``.
         :return: scipp object
         """
@@ -725,8 +741,8 @@ class Data:
                                 additional event data to include as
                                 scipp coordinates
         :param chunk_size: optional positive number of events to read at a time
-        :param sampling: optional SamplingSettings for converting weighted
-                         events to sampled unit-weight events. Set its
+        :param sampling: optional ReservoirSampling or PoissonSampling for
+                         converting weighted events to unit-weight events. Set its
                          ``weight_key`` when weights are not stored as ``p``.
         :return: scipp DataGroup with events, positions, bank_ids and bank_names
         """

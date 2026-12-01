@@ -47,10 +47,17 @@ mcstas = ">=3.4"
 
 [feature.docs.pypi-dependencies]
 mcstastox = { path = "./", editable = true, extras = ["scipp", "docs"] }
+chexus = ">=26.9.0"
 
+
+[feature.docs.tasks.graphviz-plugins]
+# Conda's graphviz registers its output plugins in a post-link step that pixi
+# skips; without it `dot` cannot write the SVG diagrams in the docs.
+cmd = "dot -c"
 
 [feature.docs.tasks.docs]
 cmd = "python -m sphinx -j2 -v -b html -d build/docs_doctrees docs build/html"
+depends-on = ["graphviz-plugins"]
 
 
 [feature.docs.tasks.linkcheck]

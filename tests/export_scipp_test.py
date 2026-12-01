@@ -12,7 +12,7 @@ import scipp as sc
 
 import mcstastox
 from mcstastox.LoadFile import Data, Transfer
-from mcstastox.Sampling import SamplingSettings
+from mcstastox.Sampling import PoissonSampling, ReservoirSampling
 
 N_EVENTS = 3
 
@@ -201,7 +201,7 @@ def test_export_scipp_simple_sampling_returns_unit_weight_events():
         source_name="source",
         sample_name="sample_position",
         extra_variables=Transfer("L", "sim_wavelength", "angstrom"),
-        sampling=SamplingSettings(n_samples=20, seed=42),
+        sampling=ReservoirSampling(n_samples=20, seed=42),
         chunk_size=2,
     )
 
@@ -222,7 +222,7 @@ def test_export_scipp_simple_sampling_accepts_custom_weight_key():
     events = data.export_scipp_simple(
         source_name="source",
         sample_name="sample_position",
-        sampling=SamplingSettings(n_samples=20, seed=42, weight_key="weight"),
+        sampling=ReservoirSampling(n_samples=20, seed=42, weight_key="weight"),
         chunk_size=2,
     )
 
@@ -234,7 +234,7 @@ def test_export_scipp_simple_sampling_accepts_custom_weight_key():
 def test_export_scipp_sampling_is_reproducible():
     first, _ = _make_chunked_data()
     second, _ = _make_chunked_data()
-    settings = SamplingSettings(n_samples=20, seed=7)
+    settings = ReservoirSampling(n_samples=20, seed=7)
 
     first_events = first.export_scipp_simple(
         "source", "sample_position", sampling=settings, chunk_size=2
@@ -254,7 +254,7 @@ def test_export_scipp_sampling_preserves_effective_duration():
     output = data.export_scipp(
         "source",
         "sample_position",
-        sampling=SamplingSettings(n_samples=20, seed=42),
+        sampling=ReservoirSampling(n_samples=20, seed=42),
         chunk_size=2,
     )
 
@@ -269,7 +269,7 @@ def test_export_scipp_sampling_accepts_custom_weight_key():
     output = data.export_scipp(
         "source",
         "sample_position",
-        sampling=SamplingSettings(n_samples=20, seed=42, weight_key="weight"),
+        sampling=ReservoirSampling(n_samples=20, seed=42, weight_key="weight"),
         chunk_size=2,
     )
 
@@ -353,3 +353,17 @@ def test_extra_variables_rejects_list_with_invalid_entry():
             sample_name="sample_position",
             extra_variables=["L"],
         )
+
+
+def test_export_scipp_accepts_poisson_sampling():
+    data, _ = _make_chunked_data()
+    events = data.export_scipp_simple(
+        "source",
+        "sample_position",
+        sampling=PoissonSampling(measurement_time=10.0, seed=2),
+        chunk_size=2,
+    )
+    np.testing.assert_array_equal(events.values, np.ones(events.sizes["events"]))
+    duration = events.coords["effective_duration"]
+    assert duration.value == 10.0
+    assert duration.variance == 0.0

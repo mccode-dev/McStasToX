@@ -36,7 +36,8 @@ repos:
       - id: codespell
         additional_dependencies:
           - tomli
-        args: ["-L", "socio-economic"]
+        # caf: the UTF-8 test string "caf\xc3\xa9" (café); truncat: regex stem
+        args: ["-L", "socio-economic,caf,truncat"]
         exclude: pixi.lock
         exclude_types:
           - svg
