@@ -326,9 +326,11 @@ recipe["/entry/events/event_time_offset"].copy_from(sampled["t"])
 ```
 
 Here row *i* of `event_id` and row *i* of `event_time_offset` describe the same
-neutron. Compare with two sampled objects:
+neutron. Be aware that this is not the case if you sample the same source
+several times. Avoid this pattern unless you want independent samples:
 
 ```python
+# Usually a mistake: two independent samples, so rows no longer match.
 sampled_ids = events.sample(mx.SamplingSettings(n_samples=100_000))
 sampled_times = events.sample(mx.SamplingSettings(n_samples=100_000))
 recipe["/entry/events/event_id"].copy_from(sampled_ids["id"])
